@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-workspace-scope",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "description": "工作区扩展：DSH 工作区级工具、规则、SOUL 与记忆策略设置",
   "type": "module",
