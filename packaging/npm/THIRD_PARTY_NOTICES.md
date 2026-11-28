@@ -35,7 +35,7 @@ Bundled packages
 - Upstream author: https://github.com/shigma/cosmokit
 - License: MIT — see `THIRD_PARTY_LICENSES/cosmokit.LICENSE.txt`
 
-> 版权行按各包 LICENSE 原文逐字保留，未作改写（MIT 要求原样复现权利人声明）。
+> 版权行按各包 LICENSE 原文逐字保留，未作改写。
 
 MIT License (applies to each package above)
 -------------------------------------------
