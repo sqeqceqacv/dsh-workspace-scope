@@ -1,0 +1,58 @@
+name: "功能建议 / Feature request"
+description: "描述场景与期望，不承诺实现 / Describe the problem and the desired outcome"
+title: "[feat] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先说明**你在什么场景下需要它**，比直接给方案更容易被采纳。涉及策略语义或安全边界的改动，可能被拒绝或要求拆分。
+
+        Explain the **scenario** first — that is more likely to be accepted than a ready-made solution. Changes to policy semantics or security boundaries may be declined or split.
+
+  - type: textarea
+    id: scenario
+    attributes:
+      label: "使用场景 / Scenario"
+      description: "你在做什么、卡在哪里、现在是怎么绕过的 / What you are doing, where it breaks, current workaround"
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "你期望的行为 / Desired behavior"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: "涉及区域 / Area"
+      options:
+        - 工作区策略 / workspace policy
+        - 工具过滤与分组 / tool filtering & groups
+        - 设置页 UI / settings UI
+        - 记忆 / judge / dream
+        - 全局规则 / global rules
+        - 构建与发布 / build & release
+        - 文档 / docs
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: "考虑过的替代方案 / Alternatives considered"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: "提交前确认 / Before submitting"
+      options:
+        - label: "我愿意自己实现这个功能 / I am willing to implement this"
+          required: false
+        - label: "我搜索过是否已有相同建议 / I searched for duplicates"
+          required: true

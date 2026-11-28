@@ -1,0 +1,93 @@
+name: "Bug 反馈 / Bug report"
+description: "安装、设置页、策略或记忆的行为与预期不符 / Something behaves unexpectedly"
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ **提交前请脱敏**：日志、截图、`policy.json` 片段里不要包含本机路径、用户名、真实会话内容或个人记忆正文。
+
+        ⚠️ **Redact before submitting**: remove local paths, usernames, real session content and personal memory text from logs, screenshots and config snippets.
+
+  - type: input
+    id: dsh-version
+    attributes:
+      label: "DSH 版本 / DSH version"
+      description: "DeepSeek Harness 桌面版的版本号 / Version of DSH Desktop"
+      placeholder: "0.x.y"
+    validations:
+      required: true
+
+  - type: input
+    id: plugin-version
+    attributes:
+      label: "插件版本 / Plugin version"
+      description: "设置页显示的版本，或 npm 包版本 / Shown in the settings page, or the npm package version"
+      placeholder: "0.4.1"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: "系统 / OS"
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: "安装方式 / Installation"
+      options:
+        - "npm: @sqeqceqacv/dsh-workspace-scope"
+        - "源码 link / from source"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: "复现步骤 / Steps to reproduce"
+      placeholder: "1. ...\n2. ...\n3. ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: "预期 vs 实际 / Expected vs actual"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "日志或截图 / Logs or screenshots"
+      description: "已脱敏 / Redacted"
+    validations:
+      required: false
+
+  - type: textarea
+    id: config
+    attributes:
+      label: "相关配置片段 / Relevant config (optional)"
+      description: "工作区 `policy.json` 的片段，删掉任何路径 / Snippet of policy.json with paths removed"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: "提交前确认 / Before submitting"
+      options:
+        - label: "我已在最新版本上复现 / Reproduced on the latest version"
+          required: true
+        - label: "内容已脱敏，无本机路径/用户名/凭据/真实会话内容 / Content is redacted"
+          required: true
+        - label: "我搜索过是否已有相同 issue / I searched for duplicates"
+          required: true

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "安全漏洞 / Security vulnerability"
+    url: "https://github.com/sqeqceqacv/dsh-workspace-scope/security/advisories/new"
+    about: "请勿公开提交安全问题，使用私密渠道 / Report privately, never in a public issue"
+  - name: "开发文档 / Development docs"
+    url: "https://github.com/sqeqceqacv/dsh-workspace-scope/blob/main/docs/architecture.md"
+    about: "改代码前先看架构与代码地图 / Read the architecture and code map before changing code"
