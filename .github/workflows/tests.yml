@@ -15,15 +15,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
       - name: Policy and global-rule tests
-        run: |
-          node scripts/test-policy.mjs
-          node packages/workspace-scope/test/global-rules-smoke.mjs
+        run: npm test
+
+      - name: Settings-page bundle syntax
+        run: npm run check:syntax
+
+      - name: Install memory package deps
+        # --no-package-lock / --no-save：该目录不维护锁文件；且装依赖不得改写
+        # packages/dsh-meow-scope/package.json——根 package.json 存在时，npm 会把仓库根
+        # 当作 file:../.. 依赖写进去，导致下面的"生成物一致"检查误判。
+        run: npm --prefix packages/dsh-meow-scope install --no-save --no-audit --no-fund --no-package-lock
+
       - name: Memory tests
-        working-directory: packages/dsh-meow-scope
-        env:
-          # 该包只从公共镜像安装；官方源不一定有 @deepseek-ai/* 同名包。
-          npm_config_registry: https://registry.npmmirror.com
+        run: npm run test:memory
+
+      - name: Build artifacts match sources
         run: |
-          npm install --no-audit --no-fund
-          npm test
+          npm run embed
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::生成物与源码不一致：请在本地运行 npm run embed 并提交产物"
+            git status --porcelain
+            exit 1
+          fi
