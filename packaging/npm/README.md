@@ -100,7 +100,7 @@ dsh plugin --profile desktop add @sqeqceqacv/dsh-workspace-scope
 - **记忆库**：`<workspace>/.dsh-scope/memory.db`（SQLite + WAL，**未加密**，含个人记忆正文），默认不进入 git。
 - **主题 judge / dream**：启用后，相关记忆片段、工作区名称与整理请求会通过**你配置的模型 provider** 发送；是否出网取决于该 provider，本插件不内置外部服务。
 - **会话日志**：位于 `$DSH_HOME/sessions/`；dream 整理时会遍历本工作区对应的会话日志（用于恢复上次模型路由与整理上下文）。模型在对话中读取会话原文时，受系统提示中的会话访问与凭据约束。
-- **HTTP API**：仅本地 Host API，依赖 DSH 的同源校验，不额外提供 token——请勿把 DSH 暴露到局域网。
+- **HTTP API**：走 DSH Connection 的 Fetch 通道，要求**已认证的宿主会话（owner Peer）**，不额外提供独立 token——请勿把 DSH 暴露到局域网。
 - **遥测**：不内置遥测、不上报使用数据；随产物分发的第三方许可见 `THIRD_PARTY_NOTICES.md`。
 
 删除策略时可选择同时删除本工作区的记忆库；仅删除策略而不删除记忆库时，下次加载策略会自动重新管理记忆库。该操作不可恢复。
@@ -112,7 +112,7 @@ dsh plugin --profile desktop add @sqeqceqacv/dsh-workspace-scope
 - 依赖 DSH 内部 Host/Client API，DSH 升级后可能需要适配；
 - 新工作区的记忆库为首次实际使用时懒创建；
 - judge 默认走 agent 默认模型，不一定等于当前对话模型；Ollama 等 provider 的模型列表未逐一实测；
-- 本地 HTTP API 无额外 token，只依赖同源校验，请勿把 DSH 暴露到局域网；
+- 设置页数据面走 DSH 的 Connection Fetch 通道，需已认证的宿主会话（owner Peer）才能访问，请勿把 DSH 暴露到局域网；
 - 策略文件由用户持有，对它的写入有守卫，但那是**尽力而为的防护**，不构成强制隔离；
 - 「禁用工具」只影响当前工作区模型侧的可见性与调用，不会停止第三方工具自己的本地服务进程；
 - 内嵌记忆 Host/Client 是编译产物，改动源码后必须重新同步（见开发文档）；

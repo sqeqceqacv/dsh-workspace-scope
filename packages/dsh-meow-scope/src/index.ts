@@ -58,6 +58,17 @@ import { resolveSlotText, setPromptLang } from './prompt-loader.js'
 /** 首建提示的 accessed 哨兵（增量①；per-session 至多一次）。 */
 const FIRST_CREATE_NOTICE_SEEN_ID = '__firstCreateNotice__'
 import { collectDreamStates, headerOf, DreamStateBroadcast, type PersistedSessionLike } from './dream-signal.js'
+import { authGateLazy } from './auth-gate.js'
+
+/** 同进程调用面：workspace-scope 删除策略时用它删记忆库。
+ * 不走 HTTP——`/meow-memory/*` 已有鉴权闸，宿主侧服务端 fetch 不带浏览器 cookie。 */
+export interface MemoryHostBridge {
+  deleteWorkspaceDb?: (workspace: string) => Promise<
+    | { ok: true; removed: string[] }
+    | { ok: false; status: number; error: string; removed?: string[] }
+  >
+}
+export const memoryHost: MemoryHostBridge = {}
 
 export const name = 'meow-memory'
 export const inject = ['tools']
@@ -1658,9 +1669,20 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
       | { register?: (route: { kind: 'exact'; path: string; handler: (req: unknown, res: unknown) => void }) => () => void }
       | undefined
     if (ws !== undefined && typeof ws.register === 'function') {
+      // #57/#78：webServer 直注册的路由不经过 dsh-client-connection 的鉴权层，
+      // 必须逐请求现取 connection 走官方闸（Host fence + 认证 Peer）；connection
+      // 不可见时 authGateLazy 降级为环回 fence（跨站读写仍全挡）。
+      type GateRes = { writeHead: (...args: unknown[]) => void; end: (...args: unknown[]) => void }
+      const gated = (handler: (req: unknown, res: unknown) => void): ((req: unknown, res: unknown) => void) =>
+        authGateLazy<GateRes>(ctx, handler as unknown as (req: unknown, res: GateRes) => void, {
+          onDegraded: () => {
+            ctx.logger.warn('meow-memory: connection 服务不可用，/meow-memory/* 降级为环回 fence（跨站读写仍全挡）')
+          },
+        })
       const registerOne = (route: { kind: 'exact'; path: string; handler: (req: unknown, res: unknown) => void }): void => {
         try {
-          routeDisposers.push(ctx.effect(() => ws.register(route)))
+          const gatedRoute = { ...route, handler: gated(route.handler) }
+          routeDisposers.push(ctx.effect(() => ws.register(gatedRoute)))
         } catch (e) {
           ctx.logger.warn(`meow-memory: route ${route.path} 注册失败: ${e instanceof Error ? e.message : String(e)}`)
         }
@@ -1875,6 +1897,55 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
       })
       // 工作区策略删除时，由 workspace-scope 调用：关闭本工作区 DB 后删除
       // memory.db / WAL / SHM / 备份。会话 seen 文件和日志保留。
+      //
+      // 同时以「同进程函数」暴露到 ctx.meowMemory：/meow-memory/* 路由已加鉴权闸
+      // （#57），宿主侧服务端 fetch 不带浏览器 cookie，走 HTTP 只会拿到 401。
+      type DeleteResult =
+        | { ok: true; removed: string[] }
+        | { ok: false; status: number; error: string; removed?: string[] }
+      const deleteWorkspaceDb = async (workspaceInput: unknown): Promise<DeleteResult> => {
+        const workspace = typeof workspaceInput === 'string' ? workspaceInput.trim() : ''
+        if (workspace === '') return { ok: false, status: 400, error: 'workspace required' }
+        if (!isMemoryEnabled(workspace)) {
+          return { ok: false, status: 403, error: 'memory is not enabled for this workspace' }
+        }
+        // The caller is the workspace-scope Host, but never trust a path
+        // from the request body. Only registered workspaces may be deleted.
+        const registry = (ctx as unknown as { get?: (name: string) => unknown }).get?.('workspaceRegistry') as
+          | { list?: () => Array<{ path?: unknown }> }
+          | undefined
+        const registered = registry?.list?.() ?? []
+        const target = resolve(workspace).toLowerCase()
+        if (registered.length === 0
+          || !registered.some((item) => typeof item.path === 'string' && resolve(item.path).toLowerCase() === target)) {
+          return { ok: false, status: 403, error: 'workspace is not registered' }
+        }
+        closeDb(workspace, resolved.projectDir)
+        const dbPath = memoryDbPath(workspace, resolved.projectDir)
+        const dir = dirname(dbPath)
+        const removed: string[] = []
+        let names: string[] = []
+        try {
+          names = readdirSync(dir)
+        } catch { /* no directory = nothing to delete */ }
+        for (const name of names) {
+          if (name !== 'memory.db' && name !== 'memory.db-wal' && name !== 'memory.db-shm'
+            && !name.startsWith('memory.db.bak')) continue
+          try {
+            rmSync(join(dir, name), { force: true })
+            removed.push(name)
+          } catch {
+            return { ok: false, status: 500, error: 'failed to remove memory database files', removed }
+          }
+        }
+        return { ok: true, removed }
+      }
+      // 同进程调用面（不写 ctx：Cordis 的 ctx 是 Proxy，未 provide 的属性赋值会抛错）。
+      // workspace-scope 与本插件共享同一个 bundle 实例，直接读这个模块级单例即可。
+      memoryHost.deleteWorkspaceDb = deleteWorkspaceDb
+      ctx.effect(() => () => {
+        if (memoryHost.deleteWorkspaceDb === deleteWorkspaceDb) memoryHost.deleteWorkspaceDb = undefined
+      })
       registerOne({
         kind: 'exact',
         path: '/meow-memory/workspace-db',
@@ -1885,46 +1956,15 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
                 return writeJson(res, 405, { ok: false, error: 'method not allowed' })
               }
               const body = await readJsonBody(req) as { workspace?: unknown }
-              const workspace = typeof body?.workspace === 'string' ? body.workspace.trim() : ''
-              if (workspace === '') return writeJson(res, 400, { ok: false, error: 'workspace required' })
-              if (!isMemoryEnabled(workspace)) {
-                return writeJson(res, 403, { ok: false, error: 'memory is not enabled for this workspace' })
+              const result = await deleteWorkspaceDb(body?.workspace)
+              if (!result.ok) {
+                return writeJson(res, result.status, {
+                  ok: false,
+                  error: result.error,
+                  ...(result.removed === undefined ? {} : { removed: result.removed }),
+                })
               }
-              // The caller is the workspace-scope Host, but never trust a path
-              // from the request body. Only registered workspaces may be deleted.
-              const registry = (ctx as unknown as { get?: (name: string) => unknown }).get?.('workspaceRegistry') as
-                | { list?: () => Array<{ path?: unknown }> }
-                | undefined
-              const registered = registry?.list?.() ?? []
-              const target = resolve(workspace).toLowerCase()
-              if (registered.length === 0
-                || !registered.some((item) => typeof item.path === 'string' && resolve(item.path).toLowerCase() === target)) {
-                return writeJson(res, 403, { ok: false, error: 'workspace is not registered' })
-              }
-              closeDb(workspace, resolved.projectDir)
-              const dbPath = memoryDbPath(workspace, resolved.projectDir)
-              const dir = dirname(dbPath)
-              const removed: string[] = []
-              let names: string[] = []
-              try {
-                names = readdirSync(dir)
-              } catch { /* no directory = nothing to delete */ }
-              for (const name of names) {
-                if (name !== 'memory.db' && name !== 'memory.db-wal' && name !== 'memory.db-shm'
-                  && !name.startsWith('memory.db.bak')) continue
-                const file = join(dir, name)
-                try {
-                  rmSync(file, { force: true })
-                  removed.push(name)
-                } catch {
-                  return writeJson(res, 500, {
-                    ok: false,
-                    error: 'failed to remove memory database files',
-                    removed,
-                  })
-                }
-              }
-              return writeJson(res, 200, { ok: true, removed })
+              return writeJson(res, 200, { ok: true, removed: result.removed })
             } catch (e) {
               writeJson(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) })
             }

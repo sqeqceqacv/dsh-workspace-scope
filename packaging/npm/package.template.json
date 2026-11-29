@@ -5,7 +5,8 @@
   "type": "module",
   "main": "lib/index.js",
   "engines": {
-    "node": ">=22.15.0"
+    "node": ">=22.15.0",
+    "dsh": ">=0.2.2-rc.5"
   },
   "author": "sqeqceqacv",
   "publishConfig": {

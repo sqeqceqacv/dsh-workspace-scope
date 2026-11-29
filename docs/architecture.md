@@ -63,9 +63,9 @@
 ## 设置页 ↔ Host 契约
 
 - 前端：`client.js`。React，无构建步骤，手写。
-- 后端：`lib/http-api.js`。前缀 `/workspace-scope/api/v1/`，统一响应 `{ apiVersion: 1, ok: true, data }` / `{ apiVersion: 1, ok: false, error }`。
+- 后端：`lib/http-api.js`。走 DSH Connection 的精确 Fetch 路由，挂在 `/api/workspace-scope/` 下，统一响应 `{ apiVersion: 1, ok: true, data }` / `{ apiVersion: 1, ok: false, error }`。
 - 契约文档：`docs/ui-api.md`。**改 API 必须同步它**，否则设置页与宿主的契约会失准。
-- 安全约束：写操作要求 `application/json` 与同源 `Origin`；不要把这条校验搬进前端去"优化"。
+- 安全约束：鉴权由载体负责（Host/Origin 同源围栏 + 只允许已认证的 owner Peer），插件侧不再自写鉴权；写操作仍要求 `application/json`。不要把这条约束搬进前端去"优化"。
 
 ## 想改 X，看哪里
 

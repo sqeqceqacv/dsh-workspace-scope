@@ -1,51 +1,73 @@
-// Versioned HTTP API for the workspace-scope UI.
+// HTTP API for the workspace-scope UI.
 //
-// Transport choice: same-origin JSON over the DSH web server, not a Typert
-// Remote. This keeps the contract independent of the Client build pipeline and
-// lets the UI be replaced wholesale without touching Host policy code.
+// Transport: DSH Connection exact Fetch routes (`ctx.connection.fetch`), served
+// under /api by the framework. That carrier applies the Host/Origin fence and
+// requires an authenticated owner Peer, so this file carries no authentication
+// code of its own. Fetch routes are exact-match only, so workspace and template
+// ids travel as query parameters instead of path segments.
 //
-//   GET    /workspace-scope/api/v1/capabilities
-//   GET    /workspace-scope/api/v1/workspaces
-//   GET    /workspace-scope/api/v1/workspaces/:id/policy
-//   PUT    /workspace-scope/api/v1/workspaces/:id/policy
-//   DELETE /workspace-scope/api/v1/workspaces/:id/policy[?deleteMemory=1]
-//   POST   /workspace-scope/api/v1/workspaces/:id/apply-template
-//   GET    /workspace-scope/api/v1/workspaces/:id/preview
-//   GET    /workspace-scope/api/v1/templates
-//   PUT    /workspace-scope/api/v1/templates
-//   GET    /workspace-scope/api/v1/favorites
-//   PUT    /workspace-scope/api/v1/favorites
+//   GET    /api/workspace-scope/models
+//   GET    /api/workspace-scope/capabilities
+//   GET    /api/workspace-scope/group-config           PUT 同路径
+//   GET    /api/workspace-scope/workspaces
+//   GET    /api/workspace-scope/templates              PUT / DELETE ?id=
+//   GET    /api/workspace-scope/favorites              PUT 同路径
+//   GET    /api/workspace-scope/policy?workspace=      PUT / DELETE [?deleteMemory=1]
+//   GET    /api/workspace-scope/preview?workspace=
+//   POST   /api/workspace-scope/apply-template         body { workspace, templateId }
 //
-// All responses are JSON: { apiVersion: 1, ok: true, data } or
-// { apiVersion: 1, ok: false, error }. Writes require application/json and a
-// same-origin Origin when the browser sends one.
+// DELETE /policy?deleteMemory=1 先删记忆库再删策略：记忆未启用或删库失败时返回
+// 409 且策略保留（fail-closed）。「记忆未启用」的拒绝文案就是删库的二次确认。
+//
+// Responses are JSON: { apiVersion: 1, ok: true, data } or
+// { apiVersion: 1, ok: false, error }. Authentication failures are produced by
+// the carrier as plain-text 401/403, not JSON.
+
 
 import { allKnownToolNames, groupStateSummary } from './groups.js'
 import { effectiveGroups, loadGroupConfig, saveGroupConfig } from './group-config.js'
 import { runtimeToolDescriptions } from './tool-meta.js'
 import { setRuntimeToolNames } from './runtime-tools.js'
 import { TOOL_DESCRIPTIONS } from './tool-descriptions.js'
+import { memoryHost } from './memory/index.js'
+
+/** 记忆侧只在自己的守卫里拒绝，返回的是英文原因码。这里翻成可操作的中文：
+ *  「记忆功能已关闭」这一条同时承担删库的二次确认——用户必须先启用记忆再回来删，
+ *  避免把不可恢复的删库做成一步误点。 */
+const MEMORY_DB_REFUSALS = [
+  [/memory is not enabled/i, '本工作区记忆功能已关闭，无法删除记忆库。如确需删除，请先在设置页选择启用记忆并保存，再回来删除策略（此步骤兼作二次确认）。'],
+  [/not registered/i, '该工作区未注册到 DSH，无法定位记忆库。'],
+  [/workspace required/i, '缺少工作区路径。'],
+]
+
+function memoryDbRefusalText(raw) {
+  const text = typeof raw === 'string' ? raw.trim() : ''
+  if (text === '') return '记忆库删除失败。'
+  for (const [pattern, friendly] of MEMORY_DB_REFUSALS) {
+    if (pattern.test(text)) return friendly
+  }
+  return text
+}
 
 async function deleteWorkspaceMemoryDb(ctx, workspace) {
-  let origin = ''
-  try { origin = ctx.webServer?.getOrigin?.() ?? '' } catch { /* before bind */ }
-  if (!origin) return { ok: false, error: 'webServer 尚未就绪，无法请求记忆插件删除数据库' }
+  // /meow-memory/* 已加鉴权闸（#57）：宿主侧的服务端 fetch 不带浏览器 cookie，
+  // 走 HTTP 只会得到 401。因此改走内嵌记忆暴露的模块级同进程函数
+  // （两者共享同一个 bundle 实例；不能写 ctx，Cordis 会拒绝未 provide 的属性）。
+  const deleter = memoryHost.deleteWorkspaceDb
+  if (typeof deleter !== 'function') {
+    return { ok: false, error: '记忆插件未就绪（缺少同进程删除接口）' }
+  }
   try {
-    const response = await fetch(`${origin}/meow-memory/workspace-db`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ workspace: workspace.path }),
-      signal: AbortSignal.timeout(15_000),
-    })
-    const body = await response.json().catch(() => ({}))
-    if (!response.ok || body?.ok !== true) {
-      return { ok: false, error: body?.error || `记忆插件删除失败（HTTP ${response.status}）` }
+    const result = await deleter(workspace.path)
+    if (!result || result.ok !== true) {
+      return { ok: false, error: memoryDbRefusalText(result && result.error) }
     }
-    return { ok: true, removed: Array.isArray(body.removed) ? body.removed : [] }
+    return { ok: true, removed: Array.isArray(result.removed) ? result.removed : [] }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }
 }
+
 
 /** Runtime MCP tools are normal tools with a `mcp__<server>__<tool>` name.
  *  Keep them out of the ungrouped bucket and present them as dynamic groups. */
@@ -106,7 +128,7 @@ import {
 } from './store.js'
 
 const API_VERSION = 1
-const PREFIX = '/workspace-scope/api/v1'
+const BASE = '/api/workspace-scope'
 const MAX_BODY = 1024 * 1024
 
 const SPECIAL_SECTIONS = [
@@ -120,34 +142,36 @@ const SPECIAL_SECTIONS = [
   'tool:goal',
 ]
 
-function send(res, status, payload) {
-  if (res.headersSent) return
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
+
+function jsonResponse(payload, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    },
   })
-  res.end(JSON.stringify(payload))
 }
 
-function ok(res, data) {
-  send(res, 200, { apiVersion: API_VERSION, ok: true, data })
+function ok(data) {
+  return jsonResponse({ apiVersion: API_VERSION, ok: true, data })
 }
 
-function fail(res, status, error) {
-  send(res, status, { apiVersion: API_VERSION, ok: false, error })
+function fail(status, error) {
+  return jsonResponse({ apiVersion: API_VERSION, ok: false, error }, status)
 }
 
-async function readJson(req) {
-  const chunks = []
-  let size = 0
-  for await (const chunk of req) {
-    size += chunk.length
-    if (size > MAX_BODY) throw new Error('request body too large')
-    chunks.push(chunk)
+async function readJson(request) {
+  const type = request.headers.get('content-type') ?? ''
+  if (!type.toLowerCase().includes('application/json')) {
+    throw new Error('content-type must be application/json')
   }
-  if (chunks.length === 0) return undefined
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  const text = await request.text()
+  if (text.length > MAX_BODY) throw new Error('request body too large')
+  if (text.length === 0) return undefined
+  return JSON.parse(text)
 }
+
 
 function strings(value) {
   return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []
@@ -310,208 +334,253 @@ function preview(ctx, workspace) {
   }
 }
 
-function route(ctx, req, res) {
-  return (async () => {
-    const origin = req.headers.origin
-    let ownOrigin
-    try { ownOrigin = ctx.webServer?.getOrigin?.() } catch { /* before bind */ }
-    if (origin && ownOrigin && origin !== ownOrigin) {
-      return fail(res, 403, 'cross-origin request rejected')
-    }
+/** Resolve `?workspace=` to a registry row. */
+function workspaceFrom(ctx, url) {
+  const key = url.searchParams.get('workspace')
+  if (!key) return { status: 400, error: 'workspace query parameter is required' }
+  const workspace = findWorkspace(ctx, key)
+  return workspace ? { workspace } : { status: 404, error: 'workspace not found' }
+}
 
-    const url = new URL(req.url ?? '/', 'http://local')
-    if (!url.pathname.startsWith(PREFIX)) return fail(res, 404, 'not found')
-    const rest = url.pathname.slice(PREFIX.length).split('/').filter(Boolean)
-    const method = req.method ?? 'GET'
-
-    if (rest[0] === 'models' && rest.length === 1) {
-      if (method !== 'GET') return fail(res, 405, 'method not allowed')
-      const llm = (ctx.get && ctx.get('llm')) || ctx.llm
-      if (!llm || typeof llm.listProviders !== 'function' || typeof llm.listModels !== 'function') {
-        return ok(res, { models: [] })
+async function modelsRoute(ctx) {
+  const llm = (typeof ctx.get === 'function' ? ctx.get('llm') : undefined) ?? ctx.llm
+  if (!llm || typeof llm.listProviders !== 'function' || typeof llm.listModels !== 'function') {
+    return ok({ models: [] })
+  }
+  let providers = []
+  try {
+    providers = llm.listProviders()
+  } catch {
+    return ok({ models: [] })
+  }
+  const models = []
+  for (const provider of providers) {
+    try {
+      const listed = await llm.listModels(provider.id)
+      for (const model of listed ?? []) {
+        models.push({
+          provider: provider.id,
+          providerName: provider.name,
+          id: model.id,
+          name: model.name || model.id,
+          description: model.description || '',
+          value: `${provider.id}/${model.id}`,
+        })
       }
-      let providers = []
-      try {
-        providers = llm.listProviders()
-      } catch {
-        return ok(res, { models: [] })
-      }
-      const models = []
-      for (const provider of providers) {
-        try {
-          const listed = await llm.listModels(provider.id)
-          for (const model of listed ?? []) {
-            models.push({
-              provider: provider.id,
-              providerName: provider.name,
-              id: model.id,
-              name: model.name || model.id,
-              description: model.description || '',
-              value: `${provider.id}/${model.id}`,
-            })
-          }
-        } catch {
-          /* one provider discovery failure must not hide the rest */
-        }
-      }
-      return ok(res, { models })
+    } catch {
+      /* one provider discovery failure must not hide the rest */
     }
+  }
+  return ok({ models })
+}
 
-    if (rest[0] === 'capabilities' && rest.length === 1) {
-      if (method !== 'GET') return fail(res, 405, 'method not allowed')
-      const runtime = liveToolDescriptions(ctx)
-      const groups = effectiveGroups()
-      const groupedNames = new Set()
-      for (const group of groups) {
-        for (const tool of group.tools ?? []) groupedNames.add(tool)
-        for (const sub of group.subgroups ?? []) for (const tool of sub.tools ?? []) groupedNames.add(tool)
-      }
-      const toolDescriptions = { ...runtime, ...TOOL_DESCRIPTIONS }
-      const mcp = collectMcpServers(toolDescriptions)
-      const mcpNames = new Set(mcp.flatMap((server) => server.tools.map((tool) => tool.name)))
-      const ungroupedNames = new Set(
-        Object.keys(runtime).filter((toolName) => !groupedNames.has(toolName) && !mcpNames.has(toolName)),
-      )
-      const ungrouped = [...ungroupedNames]
-        .filter((toolName) => !groupedNames.has(toolName))
-        .sort()
-        .map((toolName) => ({ name: toolName, description: toolDescriptions[toolName] ?? '' }))
-      return ok(res, {
-        groups,
-        groupConfig: loadGroupConfig(),
-        toolDescriptions,
-        ungrouped,
-        mcp,
-        favorites: loadFavorites(),
-        templates: loadTemplates(),
-        sectionNames: allSectionNames(),
-      })
-    }
-
-    if (rest[0] === 'group-config' && rest.length === 1) {
-      if (method === 'GET') return ok(res, { config: loadGroupConfig(), groups: effectiveGroups() })
-      if (method !== 'PUT') return fail(res, 405, 'method not allowed')
-      const body = await readJson(req)
-      const config = saveGroupConfig(body?.config ?? body)
-      return ok(res, { config, groups: effectiveGroups() })
-    }
-
-    if (rest[0] === 'workspaces' && rest.length === 1) {
-      if (method !== 'GET') return fail(res, 405, 'method not allowed')
-      return ok(res, workspacesOf(ctx).map((workspace) => workspaceSummary(ctx, workspace)))
-    }
-
-    if (rest[0] === 'templates' && rest.length === 1) {
-      if (method === 'GET') return ok(res, { templates: loadTemplates() })
-      if (method !== 'PUT') return fail(res, 405, 'method not allowed')
-      const body = await readJson(req)
-      if (!Array.isArray(body?.templates)) return fail(res, 400, 'templates must be an array')
-      return ok(res, { templates: saveTemplates(body.templates) })
-    }
-
-    if (rest[0] === 'templates' && rest.length === 2) {
-      if (method !== 'DELETE') return fail(res, 405, 'method not allowed')
-      const id = decodeURIComponent(rest[1])
-      if (id === 'default') return fail(res, 400, 'default template cannot be deleted')
-      const templates = loadTemplates()
-      if (!templates.some((template) => template.id === id)) return fail(res, 404, 'template not found')
-      const next = templates.filter((template) => template.id !== id)
-      return ok(res, { deleted: id, templates: saveTemplates(next) })
-    }
-
-    if (rest[0] === 'favorites' && rest.length === 1) {
-      if (method === 'GET') return ok(res, { favorites: loadFavorites() })
-      if (method !== 'PUT') return fail(res, 405, 'method not allowed')
-      const body = await readJson(req)
-      if (!Array.isArray(body?.favorites)) return fail(res, 400, 'favorites must be an array')
-      return ok(res, { favorites: saveFavorites(body.favorites) })
-    }
-
-    if (rest[0] === 'workspaces' && rest.length >= 3) {
-      const workspace = findWorkspace(ctx, rest[1])
-      if (!workspace) return fail(res, 404, 'workspace not found')
-      const action = rest[2]
-
-      if (action === 'policy') {
-        if (rest.length !== 3) return fail(res, 404, 'not found')
-        if (method === 'GET') {
-          const info = resolvePolicy(ctx, workspace.path)
-          return ok(res, {
-            workspace: workspaceSummary(ctx, workspace),
-            policy: info.policy,
-            draft: info.managed ? null : fullOpenPolicy(),
-            policyPath: info.policyPath,
-            fallback: info.policyPath === fallbackPolicyPath(workspace),
-            revision: revisionOf(info.policyPath),
-          })
-        }
-        if (method === 'PUT') {
-          const body = await readJson(req)
-          const current = resolvePolicy(ctx, workspace.path)
-          const currentRevision = revisionOf(current.policyPath)
-          if (body?.revision && currentRevision && body.revision !== currentRevision) {
-            return fail(res, 409, 'policy changed since it was read')
-          }
-          let policy
-          try { policy = normalizePolicy(body?.policy) } catch (error) {
-            return fail(res, 400, error instanceof Error ? error.message : String(error))
-          }
-          const saved = savePolicyForWorkspace(workspace, policy)
-          return ok(res, { saved })
-        }
-        if (method === 'DELETE') {
-          const deleteMemory = url.searchParams.get('deleteMemory') === '1'
-          let memoryDeleted = false
-          if (deleteMemory) {
-            const result = await deleteWorkspaceMemoryDb(ctx, workspace)
-            if (!result.ok) {
-              return fail(res, 409, `记忆库删除失败，策略未删除：${result.error}`)
-            }
-            memoryDeleted = true
-          }
-          const removed = deletePolicyForWorkspace(workspace)
-          return ok(res, { removed, memoryDeleted })
-        }
-        return fail(res, 405, 'method not allowed')
-      }
-
-      if (action === 'preview' && rest.length === 3) {
-        if (method !== 'GET') return fail(res, 405, 'method not allowed')
-        return ok(res, preview(ctx, workspace))
-      }
-
-      if (action === 'apply-template' && rest.length === 3) {
-        if (method !== 'POST') return fail(res, 405, 'method not allowed')
-        const body = await readJson(req)
-        const templates = loadTemplates()
-        const template = templates.find((item) => item.id === body?.templateId)
-        if (!template) return fail(res, 404, 'template not found')
-        const current = resolvePolicy(ctx, workspace.path)
-        const base = current.policy ?? policyFromTemplate(templates.find((t) => t.id === 'default'))
-        const applied = applyTemplate(base, template)
-        const saved = savePolicyForWorkspace(workspace, applied)
-        return ok(res, { saved, policy: applied })
-      }
-
-      return fail(res, 404, 'not found')
-    }
-
-    return fail(res, 404, 'not found')
-  })().catch((error) => {
-    try { ctx.logger.warn(`[workspace-scope] api failed: ${error instanceof Error ? error.message : String(error)}`) } catch { /* ignore */ }
-    fail(res, 500, 'internal error')
+function capabilitiesRoute(ctx) {
+  const runtime = liveToolDescriptions(ctx)
+  const groups = effectiveGroups()
+  const groupedNames = new Set()
+  for (const group of groups) {
+    for (const tool of group.tools ?? []) groupedNames.add(tool)
+    for (const sub of group.subgroups ?? []) for (const tool of sub.tools ?? []) groupedNames.add(tool)
+  }
+  const toolDescriptions = { ...runtime, ...TOOL_DESCRIPTIONS }
+  const mcp = collectMcpServers(toolDescriptions)
+  const mcpNames = new Set(mcp.flatMap((server) => server.tools.map((tool) => tool.name)))
+  const ungroupedNames = new Set(
+    Object.keys(runtime).filter((toolName) => !groupedNames.has(toolName) && !mcpNames.has(toolName)),
+  )
+  const ungrouped = [...ungroupedNames]
+    .filter((toolName) => !groupedNames.has(toolName))
+    .sort()
+    .map((toolName) => ({ name: toolName, description: toolDescriptions[toolName] ?? '' }))
+  return ok({
+    groups,
+    groupConfig: loadGroupConfig(),
+    toolDescriptions,
+    ungrouped,
+    mcp,
+    favorites: loadFavorites(),
+    templates: loadTemplates(),
+    sectionNames: allSectionNames(),
   })
 }
 
-export function registerHttpApi(ctx) {
-  const webServer = ctx.get('webServer') ?? ctx.webServer
-  if (!webServer?.register) {
-    try { ctx.logger.info('[workspace-scope] webServer unavailable; HTTP API disabled') } catch { /* ignore */ }
-    return
+async function groupConfigRoute(ctx, request) {
+  if (request.method === 'GET') return ok({ config: loadGroupConfig(), groups: effectiveGroups() })
+  if (request.method !== 'PUT') return fail(405, 'method not allowed')
+  const body = await readJson(request)
+  const config = saveGroupConfig(body?.config ?? body)
+  return ok({ config, groups: effectiveGroups() })
+}
+
+function workspacesRoute(ctx) {
+  return ok(workspacesOf(ctx).map((workspace) => workspaceSummary(ctx, workspace)))
+}
+
+async function templatesRoute(ctx, request, url) {
+  if (request.method === 'GET') return ok({ templates: loadTemplates() })
+  if (request.method === 'PUT') {
+    const body = await readJson(request)
+    if (!Array.isArray(body?.templates)) return fail(400, 'templates must be an array')
+    return ok({ templates: saveTemplates(body.templates) })
   }
-  ctx.effect(() => webServer.register({
-    kind: 'prefix',
-    path: PREFIX,
-    handler: (req, res) => route(ctx, req, res),
-  }), 'workspace-scope: HTTP API')
+  if (request.method === 'DELETE') {
+    const id = url.searchParams.get('id')
+    if (!id) return fail(400, 'id query parameter is required')
+    if (id === 'default') return fail(400, 'default template cannot be deleted')
+    const templates = loadTemplates()
+    if (!templates.some((template) => template.id === id)) return fail(404, 'template not found')
+    const next = templates.filter((template) => template.id !== id)
+    return ok({ deleted: id, templates: saveTemplates(next) })
+  }
+  return fail(405, 'method not allowed')
+}
+
+async function favoritesRoute(ctx, request) {
+  if (request.method === 'GET') return ok({ favorites: loadFavorites() })
+  if (request.method !== 'PUT') return fail(405, 'method not allowed')
+  const body = await readJson(request)
+  if (!Array.isArray(body?.favorites)) return fail(400, 'favorites must be an array')
+  return ok({ favorites: saveFavorites(body.favorites) })
+}
+
+async function policyRoute(ctx, request, url) {
+  const found = workspaceFrom(ctx, url)
+  if (found.error) return fail(found.status, found.error)
+  const workspace = found.workspace
+
+  if (request.method === 'GET') {
+    const info = resolvePolicy(ctx, workspace.path)
+    return ok({
+      workspace: workspaceSummary(ctx, workspace),
+      policy: info.policy,
+      draft: info.managed ? null : fullOpenPolicy(),
+      policyPath: info.policyPath,
+      fallback: info.policyPath === fallbackPolicyPath(workspace),
+      revision: revisionOf(info.policyPath),
+    })
+  }
+
+  if (request.method === 'PUT') {
+    const body = await readJson(request)
+    const current = resolvePolicy(ctx, workspace.path)
+    const currentRevision = revisionOf(current.policyPath)
+    if (body?.revision && currentRevision && body.revision !== currentRevision) {
+      return fail(409, 'policy changed since it was read')
+    }
+    let policy
+    try {
+      policy = normalizePolicy(body?.policy)
+    } catch (error) {
+      return fail(400, error instanceof Error ? error.message : String(error))
+    }
+    const saved = savePolicyForWorkspace(workspace, policy)
+    return ok({ saved })
+  }
+
+  if (request.method === 'DELETE') {
+    const deleteMemory = url.searchParams.get('deleteMemory') === '1'
+    let memoryDeleted = false
+    if (deleteMemory) {
+      const result = await deleteWorkspaceMemoryDb(ctx, workspace)
+      if (!result.ok) return fail(409, `策略未删除。${result.error}`)
+      memoryDeleted = true
+    }
+    const removed = deletePolicyForWorkspace(workspace)
+    return ok({ removed, memoryDeleted })
+  }
+
+  return fail(405, 'method not allowed')
+}
+
+function previewRoute(ctx, request, url) {
+  const found = workspaceFrom(ctx, url)
+  if (found.error) return fail(found.status, found.error)
+  return ok(preview(ctx, found.workspace))
+}
+
+async function applyTemplateRoute(ctx, request) {
+  const body = await readJson(request)
+  const key = typeof body?.workspace === 'string' ? body.workspace : ''
+  if (key === '') return fail(400, 'workspace is required')
+  const workspace = findWorkspace(ctx, key)
+  if (!workspace) return fail(404, 'workspace not found')
+  const templates = loadTemplates()
+  const template = templates.find((item) => item.id === body?.templateId)
+  if (!template) return fail(404, 'template not found')
+  const current = resolvePolicy(ctx, workspace.path)
+  const base = current.policy ?? policyFromTemplate(templates.find((t) => t.id === 'default'))
+  const applied = applyTemplate(base, template)
+  const saved = savePolicyForWorkspace(workspace, applied)
+  return ok({ saved, policy: applied })
+}
+
+const ROUTES = [
+  { path: `${BASE}/models`, methods: ['GET'], handle: (ctx) => modelsRoute(ctx) },
+  { path: `${BASE}/capabilities`, methods: ['GET'], handle: (ctx) => capabilitiesRoute(ctx) },
+  { path: `${BASE}/group-config`, methods: ['GET', 'PUT'], handle: groupConfigRoute },
+  { path: `${BASE}/workspaces`, methods: ['GET'], handle: (ctx) => workspacesRoute(ctx) },
+  { path: `${BASE}/templates`, methods: ['GET', 'PUT', 'DELETE'], handle: templatesRoute },
+  { path: `${BASE}/favorites`, methods: ['GET', 'PUT'], handle: favoritesRoute },
+  { path: `${BASE}/policy`, methods: ['GET', 'PUT', 'DELETE'], handle: policyRoute },
+  { path: `${BASE}/preview`, methods: ['GET'], handle: previewRoute },
+  { path: `${BASE}/apply-template`, methods: ['POST'], handle: applyTemplateRoute },
+]
+
+export function registerHttpApi(ctx) {
+  const disposers = []
+  let timer = 0
+  let registered = false
+
+  // connection 服务可能晚于本插件就绪（fiber 并发启动），与内嵌记忆的
+  // webServer 路由同款处理：立即尝试，未就绪每 1s 重试，最多 20 次。
+  ctx.effect(() => () => {
+    if (timer) clearTimeout(timer)
+    for (const dispose of disposers) {
+      try { dispose() } catch { /* ignore */ }
+    }
+  })
+
+  const tryRegister = (attempt) => {
+    if (registered) return
+    const connection = (typeof ctx.get === 'function' ? ctx.get('connection') : undefined) ?? ctx.connection
+    const registry = connection && connection.fetch
+    if (!registry || typeof registry.register !== 'function') {
+      if (attempt < 20) {
+        timer = setTimeout(() => tryRegister(attempt + 1), 1000)
+        if (timer && typeof timer.unref === 'function') timer.unref()
+        return
+      }
+      try {
+        ctx.logger.warn('[workspace-scope] connection.fetch 20s 内未就绪；HTTP API 未注册（需要带 Web UI 的 profile）')
+      } catch { /* ignore */ }
+      return
+    }
+    for (const route of ROUTES) {
+      try {
+        disposers.push(registry.register({
+          path: route.path,
+          methods: route.methods,
+          requestBody: 'buffered',
+          fetch: async (request) => {
+            try {
+              const url = new URL(request.url)
+              return await route.handle(ctx, request, url)
+            } catch (error) {
+              try {
+                ctx.logger.warn(`[workspace-scope] ${route.path} 失败: ${error instanceof Error ? error.message : String(error)}`)
+              } catch { /* ignore */ }
+              return fail(500, 'internal error')
+            }
+          },
+        }))
+      } catch (error) {
+        try {
+          ctx.logger.warn(`[workspace-scope] 注册 ${route.path} 失败: ${error instanceof Error ? error.message : String(error)}`)
+        } catch { /* ignore */ }
+      }
+    }
+    registered = true
+  }
+
+  tryRegister(0)
 }

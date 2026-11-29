@@ -8,7 +8,7 @@
   },
   "scripts": {
     "setup": "npm --prefix packages/dsh-meow-scope install --no-save --no-audit --no-fund --no-package-lock",
-    "test": "node scripts/test-policy.mjs && node packages/workspace-scope/test/global-rules-smoke.mjs",
+    "test": "node scripts/test-policy.mjs && node packages/workspace-scope/test/global-rules-smoke.mjs && node packages/workspace-scope/test/http-api-smoke.mjs",
     "test:memory": "npm --prefix packages/dsh-meow-scope test",
     "test:all": "npm test && npm run test:memory",
     "check:syntax": "node --check packages/workspace-scope/client.js",

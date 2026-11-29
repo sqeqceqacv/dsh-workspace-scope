@@ -4998,8 +4998,128 @@ data: ${data}
   }
 };
 
+// src/auth-gate.ts
+function connectionAuthOf(ctx) {
+  let connection;
+  try {
+    connection = ctx.connection;
+  } catch {
+    connection = void 0;
+  }
+  if ((connection === void 0 || connection.requestRejection === void 0) && typeof ctx.get === "function") {
+    try {
+      connection = internalService(ctx, "connection");
+    } catch {
+      connection = void 0;
+    }
+  }
+  return connection;
+}
+function fenceHeader(headers, name2) {
+  if (headers === void 0 || headers === null || typeof headers !== "object") return void 0;
+  const h = headers;
+  const getter = h.get;
+  if (typeof getter === "function") {
+    try {
+      const v = h.get(name2);
+      if (typeof v === "string") return v;
+    } catch {
+    }
+  }
+  const value = h[name2];
+  if (typeof value === "string") return value;
+  const lower = h[name2.toLowerCase()];
+  return typeof lower === "string" ? lower : void 0;
+}
+function parseAuthority(authority) {
+  try {
+    const url = new URL(`http://${authority}`);
+    return { hostname: url.hostname, host: url.host, port: url.port };
+  } catch {
+    return void 0;
+  }
+}
+function isLoopbackHostname(hostname) {
+  if (hostname === "localhost" || hostname === "[::1]") return true;
+  const parts = hostname.split(".");
+  return parts.length === 4 && parts[0] === "127" && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+}
+function canonicalAuthority(entry, entryUrl) {
+  const port = entryUrl.port !== "" ? entryUrl.port : new URL(`https://${entry}`).port;
+  return port === "" ? entryUrl.hostname : `${entryUrl.hostname}:${port}`;
+}
+function isTrustedAuthority(hostUrl, trustedHosts) {
+  return trustedHosts.some((entry) => {
+    const entryUrl = parseAuthority(entry);
+    if (entryUrl === void 0) return false;
+    return canonicalAuthority(entry, entryUrl) === entryUrl.hostname ? entryUrl.hostname === hostUrl.hostname : entryUrl.host === hostUrl.host;
+  });
+}
+function legacyHostFence(req, trustedHosts) {
+  const host = fenceHeader(req?.headers, "host");
+  if (host === void 0) return false;
+  const hostUrl = parseAuthority(host);
+  if (hostUrl === void 0) return false;
+  if (!isLoopbackHostname(hostUrl.hostname) && !isTrustedAuthority(hostUrl, trustedHosts)) return false;
+  if (fenceHeader(req?.headers, "sec-fetch-site") === "cross-site") return false;
+  const origin = fenceHeader(req?.headers, "origin");
+  if (origin === void 0) return true;
+  try {
+    return new URL(origin).host === hostUrl.host;
+  } catch {
+    return false;
+  }
+}
+function authGate(connection, handler) {
+  return (req, res) => {
+    const reject = connection?.requestRejection;
+    if (typeof reject === "function") {
+      const rejection = reject.call(connection, req);
+      if (rejection !== void 0) {
+        res.writeHead(rejection, { "content-type": "text/plain; charset=utf-8" });
+        res.end(rejection === 401 ? "unauthorized" : "forbidden");
+        return;
+      }
+      handler(req, res);
+      return;
+    }
+    if (connection !== void 0) {
+      if (!legacyHostFence(req, connection.trustedHosts ?? [])) {
+        res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
+        res.end("forbidden");
+        return;
+      }
+      handler(req, res);
+      return;
+    }
+    res.writeHead(503, { "content-type": "text/plain; charset=utf-8" });
+    res.end("meow-memory: authentication service unavailable");
+  };
+}
+function authGateLazy(ctx, handler, opts = {}) {
+  let degradedWarned = false;
+  return (req, res) => {
+    const connection = connectionAuthOf(ctx);
+    if (connection === void 0) {
+      if (!degradedWarned) {
+        degradedWarned = true;
+        opts.onDegraded?.();
+      }
+      if (!legacyHostFence(req, [])) {
+        res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
+        res.end("forbidden");
+        return;
+      }
+      handler(req, res);
+      return;
+    }
+    authGate(connection, handler)(req, res);
+  };
+}
+
 // src/index.ts
 var FIRST_CREATE_NOTICE_SEEN_ID = "__firstCreateNotice__";
+var memoryHost = {};
 var name = "meow-memory";
 var inject = ["tools"];
 var META_SECTION_NAME = "__meta__";
@@ -6136,9 +6256,15 @@ async function applyInner(ctx, config2) {
   const tryRegisterDreamRoutes = (attempt) => {
     const ws = internalService(ctx, "webServer");
     if (ws !== void 0 && typeof ws.register === "function") {
+      const gated = (handler) => authGateLazy(ctx, handler, {
+        onDegraded: () => {
+          ctx.logger.warn("meow-memory: connection \u670D\u52A1\u4E0D\u53EF\u7528\uFF0C/meow-memory/* \u964D\u7EA7\u4E3A\u73AF\u56DE fence\uFF08\u8DE8\u7AD9\u8BFB\u5199\u4ECD\u5168\u6321\uFF09");
+        }
+      });
       const registerOne = (route) => {
         try {
-          routeDisposers.push(ctx.effect(() => ws.register(route)));
+          const gatedRoute = { ...route, handler: gated(route.handler) };
+          routeDisposers.push(ctx.effect(() => ws.register(gatedRoute)));
         } catch (e) {
           ctx.logger.warn(`meow-memory: route ${route.path} \u6CE8\u518C\u5931\u8D25: ${e instanceof Error ? e.message : String(e)}`);
         }
@@ -6323,6 +6449,42 @@ async function applyInner(ctx, config2) {
           })();
         }
       });
+      const deleteWorkspaceDb = async (workspaceInput) => {
+        const workspace = typeof workspaceInput === "string" ? workspaceInput.trim() : "";
+        if (workspace === "") return { ok: false, status: 400, error: "workspace required" };
+        if (!isMemoryEnabled(workspace)) {
+          return { ok: false, status: 403, error: "memory is not enabled for this workspace" };
+        }
+        const registry = internalService(ctx, "workspaceRegistry");
+        const registered = registry?.list?.() ?? [];
+        const target = resolve3(workspace).toLowerCase();
+        if (registered.length === 0 || !registered.some((item) => typeof item.path === "string" && resolve3(item.path).toLowerCase() === target)) {
+          return { ok: false, status: 403, error: "workspace is not registered" };
+        }
+        closeDb(workspace, resolved.projectDir);
+        const dbPath = memoryDbPath(workspace, resolved.projectDir);
+        const dir = dirname5(dbPath);
+        const removed = [];
+        let names = [];
+        try {
+          names = readdirSync3(dir);
+        } catch {
+        }
+        for (const name2 of names) {
+          if (name2 !== "memory.db" && name2 !== "memory.db-wal" && name2 !== "memory.db-shm" && !name2.startsWith("memory.db.bak")) continue;
+          try {
+            rmSync2(join7(dir, name2), { force: true });
+            removed.push(name2);
+          } catch {
+            return { ok: false, status: 500, error: "failed to remove memory database files", removed };
+          }
+        }
+        return { ok: true, removed };
+      };
+      memoryHost.deleteWorkspaceDb = deleteWorkspaceDb;
+      ctx.effect(() => () => {
+        if (memoryHost.deleteWorkspaceDb === deleteWorkspaceDb) memoryHost.deleteWorkspaceDb = void 0;
+      });
       registerOne({
         kind: "exact",
         path: "/meow-memory/workspace-db",
@@ -6333,41 +6495,15 @@ async function applyInner(ctx, config2) {
                 return writeJson(res, 405, { ok: false, error: "method not allowed" });
               }
               const body = await readJsonBody(req);
-              const workspace = typeof body?.workspace === "string" ? body.workspace.trim() : "";
-              if (workspace === "") return writeJson(res, 400, { ok: false, error: "workspace required" });
-              if (!isMemoryEnabled(workspace)) {
-                return writeJson(res, 403, { ok: false, error: "memory is not enabled for this workspace" });
+              const result = await deleteWorkspaceDb(body?.workspace);
+              if (!result.ok) {
+                return writeJson(res, result.status, {
+                  ok: false,
+                  error: result.error,
+                  ...result.removed === void 0 ? {} : { removed: result.removed }
+                });
               }
-              const registry = internalService(ctx, "workspaceRegistry");
-              const registered = registry?.list?.() ?? [];
-              const target = resolve3(workspace).toLowerCase();
-              if (registered.length === 0 || !registered.some((item) => typeof item.path === "string" && resolve3(item.path).toLowerCase() === target)) {
-                return writeJson(res, 403, { ok: false, error: "workspace is not registered" });
-              }
-              closeDb(workspace, resolved.projectDir);
-              const dbPath = memoryDbPath(workspace, resolved.projectDir);
-              const dir = dirname5(dbPath);
-              const removed = [];
-              let names = [];
-              try {
-                names = readdirSync3(dir);
-              } catch {
-              }
-              for (const name2 of names) {
-                if (name2 !== "memory.db" && name2 !== "memory.db-wal" && name2 !== "memory.db-shm" && !name2.startsWith("memory.db.bak")) continue;
-                const file = join7(dir, name2);
-                try {
-                  rmSync2(file, { force: true });
-                  removed.push(name2);
-                } catch {
-                  return writeJson(res, 500, {
-                    ok: false,
-                    error: "failed to remove memory database files",
-                    removed
-                  });
-                }
-              }
-              return writeJson(res, 200, { ok: true, removed });
+              return writeJson(res, 200, { ok: true, removed: result.removed });
             } catch (e) {
               writeJson(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) });
             }
@@ -6598,6 +6734,7 @@ export {
   markSearched,
   markWritten,
   memoryDbPath,
+  memoryHost,
   memorySwitches,
   mergeConfigLayer,
   minutesInTimeZone,

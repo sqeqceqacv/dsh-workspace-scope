@@ -2,6 +2,28 @@
 
 本文件从 0.4.0 起开始记录；更早的历史见 git log。版本号对应仓库快照，0.4.1 起同步发布到 npm。
 
+## 0.4.3 — 2026-11-29
+
+设置页 HTTP 接口迁移到 DSH Connection Fetch；删库链路重做，并补上接口级自动化测试。
+
+### 变更
+
+- **接口迁移**：`lib/http-api.js` 从 `ctx.webServer` 前缀路由改为 `ctx.connection.fetch.register` 的精确 Fetch 路由，9 条接口全部挂在 `/api/workspace-scope/` 下。鉴权交给载体（Host/Origin 同源围栏 + 只允许已认证 owner Peer），插件侧不再自写 `Origin` 校验，也不再手写 HTTP 响应。
+- Fetch 路由只支持精确匹配，因此工作区与模板 id 改走 query 参数：`/policy?workspace=`、`/preview?workspace=`、`/templates?id=`、`/apply-template`（body 带 `workspace`）。`client.js` 全部调用点同步调整。
+- **删除记忆库改走同进程调用**：原实现用服务端 `fetch` 请求 `/meow-memory/workspace-db`，在记忆路由加上鉴权闸后必然 401；改为调用内嵌记忆暴露的模块级 `memoryHost.deleteWorkspaceDb`（不写 `ctx`，避免 Cordis 的 `cannot set property … without provide`）。
+- **删库二次确认**：`DELETE /policy?deleteMemory=1` 保持 fail-closed（先删库、失败则策略不删并返回 409），被拒时给出可操作的中文文案；记忆开关关闭时，这条拒绝即为不可恢复删库的二次确认。设置页删除弹窗在记忆未启用时前置说明这一点。
+- **内嵌记忆的路由加鉴权闸**：从上游 `dsh-meow-memory` 移植 `auth-gate`（`packages/dsh-meow-scope/src/auth-gate.ts`），`/meow-memory/*` 不再对未认证请求开放。
+- `engines.dsh` 声明为 `>=0.2.2-rc.5`（npm 上 `latest` 当前即此版本）。
+
+### 新增
+
+- `packages/workspace-scope/test/http-api-smoke.mjs`：19 项进程内接口冒烟测试，覆盖 9 条路由的注册、读接口、策略增删改查、模板应用、错误分支，以及删除记忆库的四种结果（未就绪 / 成功 / 被拒 / 抛错）；已并入根 `npm test`。
+- `packages/dsh-meow-scope/test-auth-gate.mjs`：鉴权闸回归测试，并入记忆侧 `npm test`。
+
+### 文档
+
+- `docs/ui-api.md` 重写传输层与接口表；`docs/architecture.md` 同步「设置页 ↔ Host 契约」；两份 README 说明接口需要已认证宿主会话，而非旧文案里的「无 token」。
+
 ## 0.4.2 — 2026-11-28
 
 文档与发行说明更新，无功能变更。

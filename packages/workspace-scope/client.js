@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useEffect, useMemo, useRef, useState } = React;
 
-    const API = '/workspace-scope/api/v1';
+    const API = '/api/workspace-scope';
     const SELECTED_KEY = 'workspace-scope:selected';
     const QUARANTINE_PANEL_KEY = 'workspace-scope-quarantine';
     const QUARANTINE_SELECTED_KEY = 'workspace-scope:quarantine-workspace';
@@ -13,8 +13,18 @@ window.__ModuleLoader__.load({
     async function request(path, init) {
       const headers = { ...(init?.body ? { 'content-type': 'application/json' } : {}) };
       const response = await fetch(`${API}${path}`, { cache: 'no-store', ...init, headers: { ...headers, ...(init?.headers || {}) } });
-      const body = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` }));
-      if (!response.ok || !body.ok) throw new Error(body.error || `HTTP ${response.status}`);
+      // Connection 载体在拒绝时返回纯文本 401/403，不是 JSON，这里统一兜住。
+      const text = await response.text();
+      let body = null;
+      if (text !== '') { try { body = JSON.parse(text); } catch { body = null; } }
+      if (!response.ok || !body || body.ok !== true) {
+        const reason = body && body.error
+          ? body.error
+          : (response.status === 401 || response.status === 403
+            ? '未获得访问授权：请在 DSH 界面内操作（该接口只允许已认证的宿主会话）'
+            : `HTTP ${response.status}`);
+        throw new Error(reason);
+      }
       return body.data;
     }
 
@@ -733,7 +743,7 @@ window.__ModuleLoader__.load({
             const [capData, templatesData, policyData] = await Promise.all([
               request('/capabilities'),
               request('/templates'),
-              request(`/workspaces/${encodeURIComponent(workspace.id)}/policy`),
+              request(`/policy?workspace=${encodeURIComponent(workspace.id)}`),
             ]);
             if (!alive) return;
             const base = policyData.policy ?? policyData.draft;
@@ -881,7 +891,7 @@ window.__ModuleLoader__.load({
         setBusy(true);
         setNotice(null);
         try {
-          await request(`/workspaces/${encodeURIComponent(workspace.id)}/policy`, {
+          await request(`/policy?workspace=${encodeURIComponent(workspace.id)}`, {
             method: 'PUT',
             body: JSON.stringify({ policy, revision }),
           });
@@ -1175,8 +1185,8 @@ window.__ModuleLoader__.load({
         (async () => {
           try {
             const [policyData, previewData] = await Promise.all([
-              request(`/workspaces/${encodeURIComponent(workspaceId)}/policy`),
-              request(`/workspaces/${encodeURIComponent(workspaceId)}/preview`),
+              request(`/policy?workspace=${encodeURIComponent(workspaceId)}`),
+              request(`/preview?workspace=${encodeURIComponent(workspaceId)}`),
             ]);
             if (!alive) return;
             const nextPolicy = policyData.policy ?? policyData.draft;
@@ -1596,15 +1606,15 @@ window.__ModuleLoader__.load({
         setWizardBusy(true);
         setNotice(null);
         try {
-          const data = await request(`/workspaces/${encodeURIComponent(workspaceId)}/policy`, {
+          const data = await request(`/policy?workspace=${encodeURIComponent(workspaceId)}`, {
             method: 'PUT',
             body: JSON.stringify({ policy: wizardPolicy, revision }),
           });
           setRevision(data.saved.revision);
           setManaged(true);
           const [policyData, previewData] = await Promise.all([
-            request(`/workspaces/${encodeURIComponent(workspaceId)}/policy`),
-            request(`/workspaces/${encodeURIComponent(workspaceId)}/preview`),
+            request(`/policy?workspace=${encodeURIComponent(workspaceId)}`),
+            request(`/preview?workspace=${encodeURIComponent(workspaceId)}`),
           ]);
           setPolicy(clonePolicy(policyData.policy ?? policyData.draft));
           setSavedPolicy(clonePolicy(policyData.policy ?? policyData.draft));
@@ -1727,7 +1737,7 @@ window.__ModuleLoader__.load({
           setManageConfig(capData.groupConfig || data.config || { customGroups: [], overrides: {}, removedGroups: [], purgedGroups: [] });
           setManageTools(collectToolRows(capData.groups || [], capData.ungrouped || [], capData.toolDescriptions || {}));
           if (workspaceId) {
-            const previewData = await request(`/workspaces/${encodeURIComponent(workspaceId)}/preview`);
+            const previewData = await request(`/preview?workspace=${encodeURIComponent(workspaceId)}`);
             setPreview(previewData);
           }
           setManageNotice({ type: 'ok', text: message });
@@ -1841,15 +1851,15 @@ window.__ModuleLoader__.load({
         setNotice(null);
         setSoulStatus('');
         try {
-          const data = await request(`/workspaces/${encodeURIComponent(workspaceId)}/policy`, {
+          const data = await request(`/policy?workspace=${encodeURIComponent(workspaceId)}`, {
             method: 'PUT',
             body: JSON.stringify({ policy, revision }),
           });
           setRevision(data.saved.revision);
           setManaged(true);
           const [policyData, previewData] = await Promise.all([
-            request(`/workspaces/${encodeURIComponent(workspaceId)}/policy`),
-            request(`/workspaces/${encodeURIComponent(workspaceId)}/preview`),
+            request(`/policy?workspace=${encodeURIComponent(workspaceId)}`),
+            request(`/preview?workspace=${encodeURIComponent(workspaceId)}`),
           ]);
           const fresh = policyData.policy ?? policyData.draft;
           setPolicy(fresh ? clonePolicy(fresh) : null);
@@ -1873,13 +1883,13 @@ window.__ModuleLoader__.load({
         setBusy(true);
         setNotice(null);
         try {
-          await request(`/workspaces/${encodeURIComponent(workspaceId)}/apply-template`, {
+          await request(`/apply-template`, {
             method: 'POST',
-            body: JSON.stringify({ templateId }),
+            body: JSON.stringify({ workspace: workspaceId, templateId }),
           });
           const [policyData, previewData] = await Promise.all([
-            request(`/workspaces/${encodeURIComponent(workspaceId)}/policy`),
-            request(`/workspaces/${encodeURIComponent(workspaceId)}/preview`),
+            request(`/policy?workspace=${encodeURIComponent(workspaceId)}`),
+            request(`/preview?workspace=${encodeURIComponent(workspaceId)}`),
           ]);
           setPolicy(clonePolicy(policyData.policy ?? policyData.draft));
           setSavedPolicy(clonePolicy(policyData.policy ?? policyData.draft));
@@ -2060,7 +2070,7 @@ window.__ModuleLoader__.load({
         setSavingTemplate(true);
         setNotice(null);
         try {
-          const data = await request(`/templates/${encodeURIComponent(templateId)}`, { method: 'DELETE' });
+          const data = await request(`/templates?id=${encodeURIComponent(templateId)}`, { method: 'DELETE' });
           const list = data.templates || [];
           setTemplates(list);
           setTemplateId(list.some((template) => template.id === 'default') ? 'default' : (list[0]?.id || ''));
@@ -2088,16 +2098,16 @@ window.__ModuleLoader__.load({
         setDeleteError('');
         setNotice(null);
         try {
-          const query = deleteMemoryToo ? '?deleteMemory=1' : '';
-          await request(`/workspaces/${encodeURIComponent(workspaceId)}/policy${query}`, {
+          const query = deleteMemoryToo ? '&deleteMemory=1' : '';
+          await request(`/policy?workspace=${encodeURIComponent(workspaceId)}${query}`, {
             method: 'DELETE',
           });
           setDeleteDialogOpen(false);
           setManaged(false);
           setRevision(null);
           const [policyData, previewData] = await Promise.all([
-            request(`/workspaces/${encodeURIComponent(workspaceId)}/policy`),
-            request(`/workspaces/${encodeURIComponent(workspaceId)}/preview`),
+            request(`/policy?workspace=${encodeURIComponent(workspaceId)}`),
+            request(`/preview?workspace=${encodeURIComponent(workspaceId)}`),
           ]);
           setPolicy(policyData.draft ? clonePolicy(policyData.draft) : null);
           setSavedPolicy(policyData.draft ? clonePolicy(policyData.draft) : null);
@@ -2741,7 +2751,9 @@ window.__ModuleLoader__.load({
                 h('span', { style: { fontSize: 13 } }, '同时删除本工作区的记忆库'),
                 h('span', { style: { ...styles.muted, fontSize: 11, wordBreak: 'break-all' } },
                   workspace?.path ? `${workspace.path}\\.dsh-scope\\memory.db` : '（记忆库路径未知）'),
-                h('span', { style: { ...styles.muted, fontSize: 11 } }, '会删除 memory.db、WAL/SHM 和 .bak 备份；不可恢复。'))),
+                h('span', { style: { ...styles.muted, fontSize: 11 } }, '会删除 memory.db、WAL/SHM 和 .bak 备份；不可恢复。'),
+                savedPolicy?.memory?.enabled !== true && h('span', { style: { ...styles.muted, fontSize: 11, color: 'var(--dsw-alias-state-warning-primary)' } },
+                  '记忆功能当前未启用：勾选后会被拒绝，需要先在设置页选择启用记忆并保存，再回来删除（这一步兼作删库的二次确认）。'))),
             h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16, flexWrap: 'wrap' } },
               h(Button, { onClick: () => setDeleteDialogOpen(false), disabled: deleteBusy }, '取消'),
               h(Button, {

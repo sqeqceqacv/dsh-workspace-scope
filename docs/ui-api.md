@@ -1,13 +1,20 @@
-# Workspace Scope UI API v1
+# Workspace Scope UI API
 
 The UI is a **separate, replaceable Client plugin**. It reads and writes through
 this versioned HTTP JSON API; it owns no policy semantics. The Host policy,
 JSON files, and API keep working with the UI disabled.
 
+Transport: DSH Connection **exact Fetch routes** on the host
+(`ctx.connection.fetch`), served under `/api` by the framework. The carrier
+applies the Host/Origin fence and requires an authenticated **owner** Peer, so a
+request that is not admitted never reaches this code: it receives a plain-text
+`401`/`403`, not the JSON envelope below. Because Fetch routes match exactly,
+workspace and template ids travel as query parameters, not path segments.
+
 Base URL (same origin as the harness web page):
 
 ```
-/workspace-scope/api/v1
+/api/workspace-scope
 ```
 
 Every response is JSON:
@@ -17,8 +24,7 @@ Every response is JSON:
 { "apiVersion": 1, "ok": false, "error": "message" }
 ```
 
-Writes require `Content-Type: application/json`. When the browser sends an
-`Origin`, it must equal the harness origin. Bodies are capped at 1 MB.
+Writes require `Content-Type: application/json`. Bodies are capped at 1 MB.
 
 ## Data model
 
@@ -53,7 +59,7 @@ interface WorkspaceSummary {
 `revision` is an opaque `mtime:size` string. Send it back on write; a mismatch
 returns `409` (another writer changed the policy).
 
-For an unmanaged workspace, `GET /workspaces/:id/policy` returns `policy: null`
+For an unmanaged workspace, `GET /policy?workspace=<id>` returns `policy: null`
 and a `draft` whose groups are **all on** (all current core and runtime group
 ids true, no allow/deny). This matches the workspace's actual full-open state;
 saving the draft is what makes the workspace managed. `DELETE` returns the same
@@ -78,15 +84,16 @@ The package never hard-codes a list of third-party plugin tools.
 
 | Method | Path | Purpose |
 |---|---|---|
+| GET | `/models` | provider/model list for the judge-model dropdown |
 | GET | `/capabilities` | effective groups, groupConfig, tool descriptions, ungrouped, templates, favorites, section names |
 | GET | `/workspaces` | all registered workspaces + managed summary |
-| GET | `/workspaces/:id/policy` | current policy, `draft` when unmanaged, revision |
-| PUT | `/workspaces/:id/policy` | validate + save `{ policy, revision? }` |
-| DELETE | `/workspaces/:id/policy` | remove policy (back to full open) |
-| POST | `/workspaces/:id/apply-template` | `{ templateId }` → apply switches |
-| GET | `/workspaces/:id/preview` | per-tool/per-section enabled flags + policy text |
+| GET | `/policy?workspace=<id>` | current policy, `draft` when unmanaged, revision |
+| PUT | `/policy?workspace=<id>` | validate + save `{ policy, revision? }` |
+| DELETE | `/policy?workspace=<id>[&deleteMemory=1]` | remove policy (back to full open); optionally delete this workspace's memory DB first |
+| POST | `/apply-template` | `{ workspace, templateId }` → apply switches |
+| GET | `/preview?workspace=<id>` | per-tool/per-section enabled flags + policy text |
 | GET/PUT | `/templates` | templates (one public placeholder + custom) |
-| DELETE | `/templates/:id` | delete a custom template; `default` returns 400 |
+| DELETE | `/templates?id=<templateId>` | delete a custom template; `default` returns 400 |
 | GET/PUT | `/group-config` | custom groups + tool→group overrides + removed group ids; returns effective groups |
 | GET/PUT | `/favorites` | global favorite list |
 
@@ -99,9 +106,15 @@ their tools fall into `ungrouped` until the group is restored.
 `group-config.purgedGroups` lists permanently deleted ids; they stay hidden and
 cannot be restored from the UI.
 
-`id` accepts the workspace UUID or its path (URL-encoded). Policy is written to
+`workspace` accepts the workspace UUID or its path (URL-encoded). Policy is written to
 `<workspace>/.dsh-scope/policy.json`; if that path is not writable it falls back
 to `~/.dsh/workspace-scope/workspaces/<hash>.json`.
+
+`DELETE /policy?deleteMemory=1` is fail-closed: the memory DB is removed first and
+the policy is only deleted when that succeeded; otherwise the call returns `409`
+and the policy stays. The memory side refuses while the workspace's memory switch
+is off, so that refusal doubles as a second confirmation for an irreversible
+delete — the error text tells the user to enable memory, save, and retry.
 
 ## Tool descriptions
 

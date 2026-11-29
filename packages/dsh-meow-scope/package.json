@@ -32,11 +32,12 @@
   },
   "scripts": {
     "build": "node build.mjs",
+    "test:auth-gate": "node test-auth-gate.mjs",
     "test:scope": "node test-scope.mjs",
     "test:db": "node test-db.mjs",
     "test:judge": "node test-judge.mjs",
     "test:llm-judge": "node test-llm-judge.mjs",
-    "test": "node test-scope.mjs && node test-db.mjs && node test-judge.mjs && node test-llm-judge.mjs"
+    "test": "node test-auth-gate.mjs && node test-scope.mjs && node test-db.mjs && node test-judge.mjs && node test-llm-judge.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/cosmokit": "1.8.6",
