@@ -7,6 +7,7 @@
 | npm 包 | `@sqeqceqacv/dsh-workspace-scope` |
 | 当前版本 | `0.4.3` |
 | 运行环境 | Node.js ≥ 22.15.0 |
+| DSH 版本支持 | `>= 0.2.2-rc.5`（由包内 `engines.dsh` 声明，低于此版本无法安装） |
 | 平台 | 目前仅提供 Windows 端（Linux 支持进行中） |
 | 许可 | MIT License |
 | 仓库 | <https://github.com/sqeqceqacv/dsh-workspace-scope> |
