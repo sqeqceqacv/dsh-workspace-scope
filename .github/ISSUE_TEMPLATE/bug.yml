@@ -24,7 +24,7 @@ body:
     attributes:
       label: "插件版本 / Plugin version"
       description: "设置页显示的版本，或 npm 包版本 / Shown in the settings page, or the npm package version"
-      placeholder: "0.4.1"
+      placeholder: "0.4.3"
     validations:
       required: true
 

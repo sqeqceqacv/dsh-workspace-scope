@@ -5,7 +5,7 @@
 | 项目 | 说明 |
 | --- | --- |
 | npm 包 | `@sqeqceqacv/dsh-workspace-scope` |
-| 当前版本 | `0.4.1` |
+| 当前版本 | `0.4.3` |
 | 运行环境 | Node.js ≥ 22.15.0 |
 | 平台 | 目前仅提供 Windows 端（Linux 支持进行中） |
 | 许可 | MIT License |
@@ -66,7 +66,7 @@ dsh plugin --profile desktop add @sqeqceqacv/dsh-workspace-scope
 {
   "dependencies": {
     // ...保留原有依赖...
-    "@sqeqceqacv/dsh-workspace-scope": "^0.4.1"
+    "@sqeqceqacv/dsh-workspace-scope": "^0.4.3"
   },
   "dsh": {
     "profile": {
@@ -290,7 +290,7 @@ RULE 内容以 Markdown 文本形式存于 `$DSH_HOME/global-rules.md`（默认 
 1. **策略与记忆都在本地**：`<workspace>/.dsh-scope/policy.json`、`<workspace>/.dsh-scope/memory.db`（SQLite + WAL，未加密，含个人记忆正文），默认不进入 git；另有 `$DSH_HOME/workspace-scope/` 存放模板、收藏和无写权限时的策略回退。
 2. 主题 judge 与 dream 启用后，相关记忆片段、工作区名称与整理请求会通过**你配置的模型 provider** 发送；是否出网取决于该 provider，插件本身不内置外部服务。
 3. dream 整理时会遍历本工作区对应的会话日志（用于恢复上次模型路由与整理上下文），不依赖用户询问；模型在对话中读取会话原文时，受系统提示中的会话访问与凭据约束。
-4. 设置页使用本地 HTTP API，仅依赖 DSH 的同源校验，不额外提供 token，**请勿把 DSH 暴露到局域网**。
+4. 设置页通过 DSH Connection 的 Fetch 通道读写策略，要求**已认证的宿主会话（owner Peer）**，不额外提供独立 token；**请勿把 DSH 暴露到局域网**。
 5. 不内置遥测、不上报使用数据；随产物分发的第三方许可见 `THIRD_PARTY_NOTICES.md`。
 
 删除策略时可选择同时删除本工作区的记忆库（仅删除策略不删除记忆库时，下次加载策略会自动管理记忆库），操作不可恢复：
@@ -352,7 +352,7 @@ RULE 内容以 Markdown 文本形式存于 `$DSH_HOME/global-rules.md`（默认 
 - 依赖 DSH 内部 Host/Client API，DSH 升级后可能需要适配；
 - 新工作区的记忆库为首次实际使用时懒创建；
 - judge 默认走 agent 默认模型，不一定等于当前对话模型；Ollama 等 provider 的模型列表未逐一实测；
-- 本地 HTTP API 无额外 token，只依赖同源校验（详见「数据与隐私」），请勿把 DSH 暴露到局域网；
+- 设置页数据面走 DSH 的 Connection Fetch 通道，需已认证的宿主会话（owner Peer）才能访问（详见「数据与隐私」），请勿把 DSH 暴露到局域网；
 - 策略文件由用户持有，对它的写入有守卫，但那是**尽力而为的防护**，不构成强制隔离；
 - 「禁用工具」只影响**当前工作区模型侧的可见性与调用**，不会停止第三方工具自己的本地服务进程；
 - 内嵌记忆 Host/Client 是编译产物，改动 `dsh-meow-scope` 源码后必须重新同步（见开发文档）；
@@ -376,7 +376,7 @@ RULE 内容以 Markdown 文本形式存于 `$DSH_HOME/global-rules.md`（默认 
 
 ## 十、关于本文档中的截图
 
-- 截图展示功能均来自 `0.4.1` 版本界面。
+- 截图展示的功能均取自 `0.4.1` 版本界面（后续版本没有重做界面，仅有个别提示文案调整）。**当前版本是 `0.4.3`**，以本文开头的版本表为准；截图中设置页显示的版本号因此仍是 `0.4.1`。
 - 截图中出现的第三方工具组 / 工具名（如 `agentero` 等）源于作者本机已安装的插件，仅作功能示意，不代表项目内置或推荐这些插件。在此对所有相关插件开发者表示感谢。
 - 记忆相关截图中出现的记忆条目均为构造的测试用例，不是真实用户数据。
 - 截图与正文中的上下文占用数字来自不同次实测，会随本机插件数量和所选能力组变化，请以实际为准。

@@ -17,7 +17,7 @@
 这个插件读写工作区文件、遍历会话日志、并通过本地 HTTP API 提供设置页，因此以下都算安全范围：
 
 - **路径处理**：路径穿越、符号链接逃逸、工作区边界判断错误；
-- **本地 HTTP API**：鉴权/同源校验缺失、可被跨站请求触发写操作；
+- **本地 HTTP API**：绕过载体鉴权（未认证 Peer 调用设置页接口）、跨站请求触发写操作；
 - **提示词注入**：通过 SOUL、记忆内容或第三方工具输出，诱导模型越界读取会话原文或凭据；
 - **信息泄露**：日志、错误信息、诊断输出中带出本机路径、会话内容或记忆正文；
 - **依赖与产物**：内嵌第三方代码的许可/来源问题，或构建产物被替换。
@@ -27,7 +27,7 @@
 - DSH 本体（DeepSeek Harness）的漏洞——请报给 DSH 项目；
 - 需要攻击者已具备本机管理员权限的情形；
 - 社会工程、钓鱼；
-- 单纯因为没有额外鉴权而"可能"被局域网访问（已知限制，README 有说明，属设计取舍）。
+- 把 DSH 的 Web 端口暴露到局域网或公网（本插件不额外提供独立 token，鉴权依赖 DSH 载体，请勿暴露）。
 
 ### 我们会怎么做
 
@@ -57,7 +57,7 @@ Include reproduction steps, a PoC if available, and redacted logs. If you are un
 This plugin reads/writes workspace files, walks session logs and serves a settings page over a local HTTP API, so the following are in scope:
 
 - **Path handling**: traversal, symlink escape, wrong workspace boundary decisions;
-- **Local HTTP API**: missing auth/same-origin checks, cross-site writes;
+- **Local HTTP API**: bypassing the carrier's owner-Peer check, cross-site writes;
 - **Prompt injection**: using SOUL, memory content or third-party tool output to make the model read session text or credentials;
 - **Information disclosure**: machine paths, session content or memory text leaking into logs, errors or diagnostics;
 - **Dependencies & artifacts**: licensing/provenance of embedded third-party code, or substituted build artifacts.
@@ -67,7 +67,7 @@ This plugin reads/writes workspace files, walks session logs and serves a settin
 - Vulnerabilities in DSH itself — report them to the DSH project;
 - Attacks requiring an attacker who already has local administrator rights;
 - Social engineering or phishing;
-- The known limitation that the local HTTP API has no extra token and relies on same-origin checks (documented in the README; a deliberate trade-off).
+- Exposing the DSH web port to a LAN or the public internet (this plugin ships no separate token — authentication is delegated to the DSH connection carrier, so do not expose it).
 
 ### What we do
 
