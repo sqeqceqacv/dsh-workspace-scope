@@ -90,18 +90,63 @@ function collectMcpServers(toolDescriptions) {
 }
 
 /** Capabilities can be opened before the first system-prompt assembly.
- *  Merge the live tool registry so dynamic MCP tools are visible immediately. */
-function liveToolDescriptions(ctx) {
-  const merged = { ...runtimeToolDescriptions() }
+ *  Merge the live tool registry so dynamic MCP tools are visible immediately.
+ *  DSH 0.3.0 removed ctx.tools.schemas() and keeps most built-in tools in the
+ *  per-Agent-preset scopes: the unscoped getAll() sees only the global layer,
+ *  so union the preset scopes (agentPresets.acquireScope) and live Agents.
+ *  The live registry wins over the assembly cache: removed tools must not
+ *  linger and a changed description must show up without waiting for a step. */
+async function liveToolDescriptions(ctx) {
+  const live = {}
+  const add = (definition) => {
+    if (typeof definition?.name !== 'string') return
+    live[definition.name] = typeof definition.description === 'string' ? definition.description : ''
+  }
   try {
     const service = ctx.get?.('tools') ?? ctx.tools
+    if (typeof service?.getAll === 'function') {
+      // The global layer: profile-level plugins (this bundle, third-party tools).
+      for (const definition of service.getAll()) add(definition)
+      // 0.3.0: built-in tools live in per-preset scopes.
+      const presets = ctx.get?.('agentPresets') ?? ctx.agentPresets
+      if (presets && typeof presets.list === 'function' && typeof presets.acquireScope === 'function') {
+        let rows = []
+        try { rows = await presets.list() } catch { rows = [] }
+        for (const preset of Array.isArray(rows) ? rows : []) {
+          let lease
+          try {
+            lease = await presets.acquireScope(preset.id)
+            for (const definition of service.getAll(lease.key)) add(definition)
+          } catch { /* broken preset, or a host without scoped tool views */ }
+          finally {
+            try {
+              if (lease && typeof lease[Symbol.asyncDispose] === 'function') await lease[Symbol.asyncDispose]()
+            } catch { /* best-effort lease release */ }
+          }
+        }
+      }
+      // Tools an AgentToolRegistry added for a live Agent (e.g. web, document).
+      const agents = ctx.get?.('agents') ?? ctx.agents
+      if (agents && typeof agents.list === 'function') {
+        let list = []
+        try { list = agents.list() } catch { list = [] }
+        for (const agent of Array.isArray(list) ? list : []) {
+          try {
+            for (const definition of service.getAll(agent)) add(definition)
+          } catch { /* this agent's scope is unavailable */ }
+        }
+      }
+    }
     const schemas = typeof service?.schemas === 'function' ? service.schemas() : []
     for (const schema of schemas) {
-      if (typeof schema?.name === 'string' && typeof schema.description === 'string' && merged[schema.name] === undefined) {
-        merged[schema.name] = schema.description
+      if (typeof schema?.name === 'string' && typeof schema.description === 'string') {
+        live[schema.name] = schema.description
       }
     }
   } catch { /* registry may be unavailable during startup */ }
+  // Live data first; the assembly cache is only a fallback for hosts whose
+  // registry could not be read at all.
+  const merged = Object.keys(live).length > 0 ? live : { ...runtimeToolDescriptions() }
   setRuntimeToolNames(Object.keys(merged))
   return merged
 }
@@ -374,8 +419,8 @@ async function modelsRoute(ctx) {
   return ok({ models })
 }
 
-function capabilitiesRoute(ctx) {
-  const runtime = liveToolDescriptions(ctx)
+async function capabilitiesRoute(ctx) {
+  const runtime = await liveToolDescriptions(ctx)
   const groups = effectiveGroups()
   const groupedNames = new Set()
   for (const group of groups) {

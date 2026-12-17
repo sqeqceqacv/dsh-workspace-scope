@@ -8,7 +8,6 @@
 // is installed.
 // Unmanaged workspaces are untouched (full open).
 
-import { isAbsolute, resolve } from 'node:path'
 import { registerHttpApi } from './http-api.js'
 import {
   ensureDefaultPolicyForNewWorkspace,
@@ -20,9 +19,12 @@ import { stripTeamRuntimeContext } from './team-context.js'
 import { filterAssemblyTools } from './tool-assembly.js'
 import {
   agentCwd,
+  applyPatchTargets,
+  commandTouchesPolicy,
   contextAllowed,
   cwdOf,
   formatText,
+  isProtectedPolicyTarget,
   policyText,
   resolvePolicy,
   resolveWorkspace,
@@ -207,19 +209,24 @@ export async function apply(ctx, config) {
   })
 
   // ── execution guard ──
+  // Used only to choose the rejection message: a policy-disabled but installed
+  // tool must not be reported as "unknown". DSH 0.3.0 removed
+  // ctx.tools.definitions()/schemas() and resolves the execution's definition
+  // before policy runs, so prefer that.
   function isRegisteredTool(execution) {
     try {
+      if (execution.definition !== undefined) return true
+      // Older Hosts expose registered definitions on the tools service.
       const definitions = ctx.tools?.definitions
       if (typeof definitions === 'function') {
         const has = (list) => Array.isArray(list) && list.some((item) => item?.name === execution.name)
         if (has(definitions())) return true
         if (execution.agent && has(definitions(execution.agent))) return true
-        if (typeof ctx.tools.get === 'function' && ctx.tools.get(execution.name, execution.agent)) return true
-        return false
       }
-      // Older Hosts may not expose definitions(); only then trust the admitted
-      // schema. It is intentionally not trusted first: an unknown name can still
-      // carry a placeholder schema in some builds.
+      // The tools registry exposes get(name, scope?) — the agent is its scope.
+      if (typeof ctx.tools?.get === 'function' && ctx.tools.get(execution.name, execution.agent)) return true
+      // Binding-time schema exists only on PTC inner calls (and older Hosts);
+      // intentionally last because an unknown name can still carry one.
       return Boolean(execution.schema)
     } catch {
       // Do not turn a registry read failure into a false "unknown tool".
@@ -237,17 +244,20 @@ export async function apply(ctx, config) {
       const args = typeof execution.arguments === 'string'
         ? (() => { try { return JSON.parse(execution.arguments) } catch { return null } })()
         : (execution.arguments ?? execution.args ?? execution.input)
-      const target = args?.file_path ?? args?.path
-      if ((execution.name === 'write' || execution.name === 'edit') && typeof target === 'string' && info.policyPath) {
-        const absoluteTarget = (isAbsolute(target) ? target : resolve(cwd || '', target)).toLowerCase()
-        const protectedPolicy = resolve(info.policyPath).toLowerCase()
-        if (absoluteTarget === protectedPolicy || absoluteTarget.startsWith(`${protectedPolicy}.bak`)) {
-          return '策略文件受保护，不能由 AI 直接修改。请向用户报告：这需要用户在工作区设置中确认变更；安装或注册新工具不等于本工作区已授权。'
-        }
+      const targets = []
+      if (execution.name === 'write' || execution.name === 'edit') {
+        targets.push(args?.file_path, args?.path)
+      } else if (execution.name === 'apply_patch') {
+        targets.push(...applyPatchTargets(args?.input ?? args?.patch))
+      } else if (execution.name === 'str_replace_editor' && args?.command !== 'view') {
+        targets.push(args?.path)
       }
-      if (execution.name === 'pwsh') {
+      if (targets.some((target) => isProtectedPolicyTarget(target, info, cwd))) {
+        return '策略文件受保护，不能由 AI 直接修改。请向用户报告：这需要用户在工作区设置中确认变更；安装或注册新工具不等于本工作区已授权。'
+      }
+      if (execution.name === 'pwsh' || execution.name === 'bash') {
         const command = String(args?.command ?? args?.script ?? '')
-        if (/\.dsh-scope[\\/]+policy\.json/i.test(command)) {
+        if (commandTouchesPolicy(command, info)) {
           return '策略文件受保护，不能由 AI 通过命令直接读写。请让用户在工作区设置中确认策略变更。'
         }
       }

@@ -6,14 +6,14 @@
 
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { groupStateSummary, toolsFromGroups } from './groups.js'
 import { effectiveGroups, groupKeyNames } from './group-config.js'
 import { SYSTEM_DIR, loadFavorites } from './store.js'
 
 const cache = new Map()
 
-const FILE_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep']
+const FILE_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'apply_patch']
 
 export const BASE_SECTIONS = new Set([
   'harness:identity',
@@ -66,6 +66,56 @@ export function policyPathFor(workspace) {
 export function fallbackPolicyPath(workspace) {
   const hash = createHash('sha256').update(workspace.path.toLowerCase()).digest('hex').slice(0, 16)
   return join(SYSTEM_DIR, 'workspaces', `${hash}.json`)
+}
+
+/** Policy files the model must never write: the active policy, the workspace
+ *  default and the DSH_HOME fallback are one protected resource. */
+export function protectedPolicyPaths(info) {
+  const paths = new Set()
+  const add = (value) => {
+    if (typeof value === 'string' && value.trim() !== '') paths.add(value)
+  }
+  add(info?.policyPath)
+  if (info?.workspace?.path) {
+    add(policyPathFor(info.workspace))
+    add(fallbackPolicyPath(info.workspace))
+  }
+  return [...paths]
+}
+
+/** True when a file-tool target resolves to the policy file or a .bak beside it. */
+export function isProtectedPolicyTarget(target, info, cwd) {
+  if (typeof target !== 'string' || target.trim() === '') return false
+  const absolute = (isAbsolute(target) ? target : resolve(cwd || '', target)).toLowerCase()
+  return protectedPolicyPaths(info).some((path) => {
+    const protectedPath = resolve(path).toLowerCase()
+    return absolute === protectedPath || absolute.startsWith(`${protectedPath}.bak`)
+  })
+}
+
+/** Paths named by an apply_patch payload: Add/Update/Delete headers and the
+ *  destination of Move to. Header matching mirrors dsh-fs-patch's parser. */
+export function applyPatchTargets(input) {
+  if (typeof input !== 'string') return []
+  const targets = []
+  for (const rawLine of input.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    const match = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/.exec(line)
+    if (match) targets.push(match[1])
+  }
+  return targets
+}
+
+/** True when a shell command text mentions the policy file (any slash style,
+ *  active or fallback location, including .bak siblings). */
+export function commandTouchesPolicy(command, info) {
+  if (typeof command !== 'string' || command.trim() === '') return false
+  const text = command.replace(/\\/g, '/').toLowerCase()
+  if (/\.dsh-scope\/+policy\.json/.test(text)) return true
+  if (text.includes('.dsh-scope') && text.includes('policy.json')) return true
+  // $DSH_HOME/workspace-scope/workspaces/<hash>.json
+  if (/workspace-scope\/+workspaces\/+[0-9a-f]{16}\.json/.test(text)) return true
+  return protectedPolicyPaths(info).some((path) => text.includes(resolve(path).replace(/\\/g, '/').toLowerCase()))
 }
 
 function firstExistingPath(workspace) {
@@ -188,17 +238,34 @@ function matchesAny(patterns, name) {
   return Array.isArray(patterns) && patterns.some((pattern) => typeof pattern === 'string' && match(pattern, name))
 }
 
+/** Two entry points of one capability share one permission. DSH 0.3.0's
+ *  Computer Use program tool (`cua_run_code`) calls its raw `cua` binding
+ *  internally, and that inner call is checked under the raw name. */
+const TOOL_ALIAS_GROUPS = [['cua', 'cua_run_code']]
+
+function toolAliasNames(name) {
+  for (const group of TOOL_ALIAS_GROUPS) {
+    if (group.includes(name)) return group
+  }
+  return [name]
+}
+
 export function toolAllowed(policy, name) {
   if (!policy) return true
   if (name === 'global_rule' && policy.rules?.global === false) return false
-  if (matchesAny(policy.tools?.deny, name)) return false
-  if (matchesAny(policy.tools?.allow, name)) return true
-  if (policy.favorites === true && loadFavorites().includes(`tool:${name}`)) return true
-  return toolsFromGroups(policy.groups ?? {}, effectiveGroups()).has(name)
+  const names = toolAliasNames(name)
+  if (names.some((alias) => matchesAny(policy.tools?.deny, alias))) return false
+  if (names.some((alias) => matchesAny(policy.tools?.allow, alias))) return true
+  if (policy.favorites === true) {
+    const favorites = loadFavorites()
+    if (names.some((alias) => favorites.includes(`tool:${alias}`))) return true
+  }
+  const enabled = toolsFromGroups(policy.groups ?? {}, effectiveGroups())
+  return names.some((alias) => enabled.has(alias))
 }
 
 const TEAM_TOOLS = [
-  'spawn_teammate', 'send_message', 'list_agents', 'wait_agent', 'interrupt_agent',
+  'send_message', 'list_agents', 'wait_agent', 'interrupt_agent',
   'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
 ]
 

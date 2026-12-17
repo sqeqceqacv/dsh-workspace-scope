@@ -2,6 +2,23 @@
 
 本文件从 0.4.0 起开始记录；更早的历史见 git log。版本号对应仓库快照，0.4.1 起同步发布到 npm。
 
+## 0.4.4 — 2026-12-17
+
+兼容 DSH 0.3.0（0.3.0-rc.2 / rc.3）的修复：策略提示、设置页工具列表与分组名单跟上新宿主。
+
+### 修复
+
+- **策略提示误报**：`isRegisteredTool()` 改用 DSH 0.3.0 在策略执行前解析好的 `execution.definition` 判断工具是否已注册（保留旧宿主 `definitions()` / `ctx.tools.get` / `execution.schema` 的回退）。被工作区策略禁用的已注册工具不再被误报为「未知工具：没有在当前 DSH 注册」，而是正确提示「在当前工作区未启用（工作区隔离）」。拦截行为本身不变。
+- **设置页工具列表 /「未分组」缺工具**：DSH 0.3.0 移除了 `ctx.tools.schemas()`，内置工具也移进了各 agent preset 的 scope。`capabilities` 的实时工具描述改为汇总「全局层 + 各 preset scope（`agentPresets.acquireScope`）+ 在线 Agent scope」的 `getAll()`，旧宿主保留 `schemas()` 分支；同时以实时注册表优先于 assembly 缓存，避免工具描述过期或已卸载工具残留（幽灵条目）。
+- **静态分组与中文说明跟上 0.3.0**：`bash` 归入「命令」；`apply_patch`、`enter_worktree`、`exit_worktree`、`document_render` / `document_convert` / `document_recalculate` 归入「文件操作」；`cordis_inspect`、`plugin_market` 归入「系统」；`list_subagent_models`、`session_send_message` 归入「Agent 能力 / 子代理与团队」。移除 0.3.0 已不存在的旧名 `working_directory`、`create_worktree`、`cordis_inspect_list`、`cordis_inspect_query`、`spawn_teammate`，并补齐对应中文工具说明；`TEAM_TOOLS` 同步去掉 `spawn_teammate`，`FILE_TOOLS` 纳入 `apply_patch`。
+- **Computer Use 权限别名**：`cua_run_code` 程序内调用的 `cua` 是内部绑定工具名。现在 `cua` 与 `cua_run_code` 在 `allow` / `deny` / 分组 / 收藏判定上互为别名——放行其中一个即同时放行另一个；设置页勾选 `cua_run_code` 后，程序内的 `cua` 调用不再被工作区守卫拒绝。
+- **策略文件自修改守卫缺口**：原守卫只检查 `write` / `edit` 的 `file_path` 与 `pwsh` 命令；本轮加入文件组/命令组的 `apply_patch`（路径在补丁文本里）和 `bash` 都能绕过。现在把策略文件——工作区 `.dsh-scope/policy.json`、`$DSH_HOME/workspace-scope/workspaces/<hash>.json` 回退副本及它们的 `.bak`——作为受保护资源：`write` / `edit` / `apply_patch`（解析 `*** Add File` / `*** Update File` / `*** Delete File` / `*** Move to` 文件头）/ `str_replace_editor`（非 `view`）命中即拦截；`pwsh` 与 `bash` 命令按同一规则检查（含路径被拆开写的命令与回退路径）。
+
+### 变更
+
+- `engines.dsh` 最低要求提升为 `>=0.3.0-rc.3`（与本次验证的 DSH 版本一致）；仓库 README 与 npm 版 README 的「DSH 版本支持」一栏同步。
+- 策略测试新增 `cua` / `cua_run_code` 权限别名回归用例，以及策略文件保护（`apply_patch` 路径解析、受保护路径、`bash`/`pwsh` 命令文本）用例（`scripts/test-policy.mjs`，共 35 项）。
+
 ## 0.4.3 — 2026-11-29
 
 设置页 HTTP 接口迁移到 DSH Connection Fetch；删库链路重做，并补上接口级自动化测试。

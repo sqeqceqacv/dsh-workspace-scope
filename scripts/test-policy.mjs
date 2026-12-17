@@ -9,7 +9,10 @@ import { setRuntimeToolNames } from '../packages/workspace-scope/lib/runtime-too
 
 setGroupConfigForTests({ customGroups: [], overrides: {} })
 import {
+  applyPatchTargets,
+  commandTouchesPolicy,
   fallbackPolicyPath,
+  isProtectedPolicyTarget,
   policyPathFor,
   policyText,
   contextAllowed,
@@ -80,6 +83,20 @@ check('allow can add an off tool', () => {
   assert.equal(toolAllowed(policy, 'read'), true)
   assert.equal(toolAllowed(policy, 'write'), false)
   assert.equal(toolAllowed(policy, 'mcp__game__move'), true)
+})
+check('cua and cua_run_code share one permission', () => {
+  const onlyRunCode = { enabled: true, groups: {}, tools: { allow: ['cua_run_code'], deny: [] } }
+  assert.equal(toolAllowed(onlyRunCode, 'cua_run_code'), true)
+  assert.equal(toolAllowed(onlyRunCode, 'cua'), true)
+  const onlyRaw = { enabled: true, groups: {}, tools: { allow: ['cua'], deny: [] } }
+  assert.equal(toolAllowed(onlyRaw, 'cua'), true)
+  assert.equal(toolAllowed(onlyRaw, 'cua_run_code'), true)
+  const denied = { enabled: true, groups: {}, tools: { allow: ['cua_run_code'], deny: ['cua'] } }
+  assert.equal(toolAllowed(denied, 'cua_run_code'), false)
+  assert.equal(toolAllowed(denied, 'cua'), false)
+  const off = { enabled: true, groups: {}, tools: { allow: [], deny: [] } }
+  assert.equal(toolAllowed(off, 'cua'), false)
+  assert.equal(toolAllowed(off, 'cua_run_code'), false)
 })
 check('base sections always allowed', () => {
   assert.equal(sectionAllowed(allPolicy, 'harness:identity'), true)
@@ -208,7 +225,7 @@ check('team section and identity follow enabled team tools', () => {
   const conversationOnly = { enabled: true, groups: { conversation: true }, tools: { allow: [], deny: [] } }
   assert.equal(sectionAllowed(conversationOnly, 'team:policy'), false)
   assert.equal(contextAllowed(conversationOnly, 'team:identity'), false)
-  const explicitTeamTool = { enabled: true, groups: {}, tools: { allow: ['spawn_teammate'], deny: [] } }
+  const explicitTeamTool = { enabled: true, groups: {}, tools: { allow: ['team_task_create'], deny: [] } }
   assert.equal(sectionAllowed(explicitTeamTool, 'team:policy'), true)
   assert.equal(contextAllowed(explicitTeamTool, 'team:identity'), true)
   const agentGroup = { enabled: true, groups: { agent: true }, tools: { allow: [], deny: [] } }
@@ -269,6 +286,44 @@ check('fallback policy path is outside the workspace', () => {
   const path = fallbackPolicyPath({ path: workspacePath })
   assert.ok(!path.startsWith(workspacePath))
   assert.ok(path.endsWith('.json'))
+})
+
+check('apply_patch targets are parsed from every header form', () => {
+  const patch = [
+    '*** Begin Patch',
+    '*** Add File: .dsh-scope/policy.json',
+    '+{}',
+    '*** Update File: src/a.js',
+    '*** Move to: src/b.js',
+    '@@',
+    '-old',
+    '+new',
+    '*** Delete File: old.txt',
+    '*** End Patch',
+  ].join('\n')
+  assert.deepEqual(applyPatchTargets(patch), ['.dsh-scope/policy.json', 'src/a.js', 'src/b.js', 'old.txt'])
+  assert.deepEqual(applyPatchTargets('not a patch'), [])
+  assert.deepEqual(applyPatchTargets(undefined), [])
+})
+check('policy file is a protected target at every location', () => {
+  const workspacePath = join(tmpdir(), 'workspace-scope-guard-target')
+  const primary = policyPathFor({ path: workspacePath })
+  const fallback = fallbackPolicyPath({ path: workspacePath })
+  const info = { workspace: { path: workspacePath }, policyPath: primary }
+  assert.equal(isProtectedPolicyTarget('.dsh-scope/policy.json', info, workspacePath), true)
+  assert.equal(isProtectedPolicyTarget(primary, info, workspacePath), true)
+  assert.equal(isProtectedPolicyTarget(`${primary}.bak`, info, workspacePath), true)
+  assert.equal(isProtectedPolicyTarget(fallback, info, workspacePath), true)
+  assert.equal(isProtectedPolicyTarget('src/policy.json', info, workspacePath), false)
+})
+check('shell command check covers bash and pwsh forms', () => {
+  const workspacePath = join(tmpdir(), 'workspace-scope-guard-command')
+  const info = { workspace: { path: workspacePath }, policyPath: policyPathFor({ path: workspacePath }) }
+  assert.equal(commandTouchesPolicy('echo {} > .dsh-scope/policy.json', info), true)
+  assert.equal(commandTouchesPolicy('Set-Content .dsh-scope\\policy.json "{}"', info), true)
+  assert.equal(commandTouchesPolicy('cd .dsh-scope && echo {} > policy.json', info), true)
+  assert.equal(commandTouchesPolicy('cat ' + fallbackPolicyPath({ path: workspacePath }), info), true)
+  assert.equal(commandTouchesPolicy('echo hi > src/readme.txt', info), false)
 })
 
 console.log(`\n${passed} checks passed`)

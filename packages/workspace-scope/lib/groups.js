@@ -10,10 +10,14 @@ export const GROUPS = [
   {
     id: 'file',
     name: '文件操作',
-    tools: ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'working_directory', 'create_worktree'],
+    tools: [
+      'read', 'write', 'edit', 'read_image', 'glob', 'grep', 'apply_patch',
+      'enter_worktree', 'exit_worktree',
+      'document_render', 'document_convert', 'document_recalculate',
+    ],
   },
   { id: 'web', name: '网络', tools: ['web_search', 'web_fetch'] },
-  { id: 'shell', name: '命令', tools: ['pwsh', 'load_workspace_dependencies'] },
+  { id: 'shell', name: '命令', tools: ['pwsh', 'bash', 'load_workspace_dependencies'] },
   { id: 'conversation', name: '对话', tools: ['ask_user_question', 'present'] },
   {
     id: 'memory',
@@ -34,7 +38,8 @@ export const GROUPS = [
         id: 'delegation',
         name: '子代理与团队',
         tools: [
-          'subagent', 'subagent_fork', 'workflow', 'spawn_teammate', 'send_message',
+          'subagent', 'subagent_fork', 'workflow', 'list_subagent_models',
+          'send_message', 'session_send_message',
           'list_agents', 'wait_agent', 'interrupt_agent', 'team_task_create',
           'team_task_get', 'team_task_list', 'team_task_update',
         ],
@@ -54,7 +59,7 @@ export const GROUPS = [
   {
     id: 'system',
     name: '系统',
-    tools: ['cordis_inspect_list', 'cordis_inspect_query', 'plugin_manager', 'global_rule'],
+    tools: ['cordis_inspect', 'plugin_manager', 'plugin_market', 'global_rule'],
   },
 ]
 
